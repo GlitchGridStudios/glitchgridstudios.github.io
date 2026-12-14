@@ -2,6 +2,7 @@
 // Run by the GitHub Actions workflow: node android/generate.js <host> <outDir> [iconBaseUrl]
 const { TwaGenerator, TwaManifest, ConsoleLog } = require('@bubblewrap/core');
 const path = require('path');
+const fs = require('fs');
 
 const host = process.argv[2];
 const outDir = path.resolve(process.argv[3] || 'android-build');
@@ -15,7 +16,7 @@ const manifest = new TwaManifest({
   name: 'GlitchGrid Project Manager',
   launcherName: 'GlitchGrid',
   display: 'standalone',
-  orientation: 'portrait',
+  orientation: 'default',
   themeColor: '#111216',
   themeColorDark: '#111216',
   navigationColor: '#111216',
@@ -39,5 +40,10 @@ const manifest = new TwaManifest({
 
 (async () => {
   await new TwaGenerator().createTwaProject(outDir, manifest, new ConsoleLog('twa'));
+  // Build without code shrinking: the app is tiny, and shrinking is the most likely
+  // thing to break a Trusted Web Activity on some phones.
+  const gradleFile = path.join(outDir, 'app', 'build.gradle');
+  const gradle = fs.readFileSync(gradleFile, 'utf8').replace(/minifyEnabled true/g, 'minifyEnabled false');
+  fs.writeFileSync(gradleFile, gradle);
   console.log('Android project generated in', outDir, 'for', host, 'version', versionCode);
 })().catch((e) => { console.error(e); process.exit(1); });
