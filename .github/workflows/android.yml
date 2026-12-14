@@ -1,0 +1,65 @@
+# Builds the GlitchGrid Android app (APK) on GitHub's servers.
+# Run by hand any time: Actions → Build Android app → Run workflow.
+# Newest APK: https://github.com/GlitchGridStudios/glitchgridstudios.github.io/releases/latest/download/GlitchGrid.apk
+# The app opens the live website, so normal app changes do NOT need a new APK.
+name: Build Android app
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ["android/**", "manifest.webmanifest", "icons/**", ".github/workflows/android.yml"]
+
+permissions:
+  contents: write
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Generate Android project
+        env:
+          VERSION_CODE: ${{ github.run_number }}
+        run: |
+          (python3 -m http.server 8000 >/dev/null 2>&1 &)
+          sleep 2
+          npm install --no-save @bubblewrap/core@1.28.1
+          HOST="$(cat CNAME 2>/dev/null || echo "${GITHUB_REPOSITORY_OWNER,,}.github.io")"
+          echo "Building for $HOST"
+          node android/generate.js "$HOST" android-build http://127.0.0.1:8000
+
+      - name: Build and sign APK
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          if [ -z "$KEYSTORE_B64" ]; then echo "::error::Add the ANDROID_KEYSTORE_B64 and ANDROID_KEYSTORE_PASSWORD secrets first (Settings → Secrets and variables → Actions)."; exit 1; fi
+          cd android-build
+          echo "$KEYSTORE_B64" | base64 -d > android.keystore
+          chmod +x gradlew
+          ./gradlew --no-daemon assembleRelease
+          BT="$ANDROID_HOME/build-tools/$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -1)"
+          "$BT/zipalign" -f -p 4 app/build/outputs/apk/release/app-release-unsigned.apk aligned.apk
+          "$BT/apksigner" sign --ks android.keystore --ks-key-alias glitchgrid \
+            --ks-pass env:KEYSTORE_PASSWORD --key-pass env:KEYSTORE_PASSWORD --out ../GlitchGrid.apk aligned.apk
+          "$BT/apksigner" verify --print-certs ../GlitchGrid.apk | head -5
+
+      - name: Publish APK
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: android-v${{ github.run_number }}
+          name: GlitchGrid Android ${{ github.run_number }}
+          make_latest: true
+          body: Open this page in Chrome on your phone and tap GlitchGrid.apk to install or update.
+          files: GlitchGrid.apk
