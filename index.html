@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<html lang="en-GB">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#111216">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="robots" content="noindex">
+  <title>GlitchGrid</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icons/favicon.png">
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+  <link rel="stylesheet" href="styles.css?v=1">
+  <script src="config.js?v=1"></script>
+  <script src="https://accounts.google.com/gsi/client" async defer></script>
+</head>
+<body>
+  <div id="signin">
+    <div class="box">
+      <img src="icons/logo.png" alt="GlitchGrid">
+      <p>Project manager for the channel. Sign in with your Google account to continue.</p>
+      <div class="gbtn" id="gbtn"><div class="spinner"></div></div>
+      <div class="err hidden" id="signin-err"></div>
+    </div>
+  </div>
+
+  <div id="app" class="hidden">
+    <aside class="sidebar">
+      <img class="logo" src="icons/logo.png" alt="GlitchGrid">
+      <nav class="nav" id="nav"></nav>
+      <div class="me"><a class="btn small ghost hidden" id="apk-link" target="_blank" rel="noopener">Get the Android app</a><div id="me-email"></div><button class="btn small ghost" id="signout">Sign out</button></div>
+    </aside>
+    <main id="main"></main>
+    <nav class="bottomnav" id="bottomnav"></nav>
+  </div>
+  <div id="toasts"></div>
+  <script src="app.js?v=1"></script>
+</body>
+</html>
