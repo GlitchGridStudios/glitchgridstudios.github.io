@@ -19,6 +19,11 @@
     scheduler: '<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/>',
     payments: '<rect x="2" y="6" width="20" height="13" rx="2"/><path d="M2 10h20M6 15h4"/>',
     archive: '<rect x="3" y="4" width="18" height="5" rx="1"/><path d="M5 9v10a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V9M10 13h4"/>',
+    finoggin: '<rect x="3" y="5" width="18" height="14" rx="3"/><path d="M10 9.5v5l4.5-2.5z"/>',
+    sync: '<path d="M4 12a8 8 0 0 1 13.7-5.7L20 8M20 4v4h-4M20 12a8 8 0 0 1-13.7 5.7L4 16M4 20v-4h4"/>',
+    gear: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/>',
+    sheet: '<rect x="4" y="3" width="16" height="18" rx="2"/><path d="M4 9h16M4 15h16M10 3v18"/>',
+    menu: '<path d="M4 6h16M4 12h16M4 18h16"/>',
     users: '<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0M16 4.5a3.5 3.5 0 0 1 0 7M18 14a6.5 6.5 0 0 1 3.5 6"/>',
     refresh: '<path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7"/>',
     plus: '<path d="M12 5v14M5 12h14"/>', close: '<path d="M6 6l12 12M18 6L6 18"/>', more: '<circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/>',
@@ -240,6 +245,7 @@
     if (can('scheduler_view')) v.push({ key: 'scheduler', label: 'Scheduler', icon: 'scheduler' });
     if (can('payments_view')) v.push({ key: 'payments', label: 'Payments', icon: 'payments' });
     if (can('archive_view')) v.push({ key: 'archive', label: 'Archive', icon: 'archive' });
+    if (can('finoggin_view')) v.push({ key: 'finoggin', label: 'Finoggin', icon: 'finoggin' });
     if (can('users_manage')) v.push({ key: 'users', label: 'Users', icon: 'users' });
     return v;
   }
@@ -248,9 +254,18 @@
     const reviews = (state.data && state.data.reviews || []).length;
     const html = views().map((v) => `<button data-view="${v.key}" class="${state.view === v.key ? 'active' : ''}">${svg(v.icon)}<span>${v.label}</span>${v.key === 'projects' && reviews ? `<span class="dot">${reviews}</span>` : ''}</button>`).join('');
     $('#nav').innerHTML = html;
-    // The phone bar shows at most 5 items; Users moves into the Projects menu on phones.
-    $('#bottomnav').innerHTML = views().filter((v, i, all) => all.length <= 5 || v.key !== 'users')
-      .map((v) => `<button data-view="${v.key}" class="${state.view === v.key ? 'active' : ''}">${svg(v.icon)}<span>${v.label}</span>${v.key === 'projects' && reviews ? `<span class="dot">${reviews}</span>` : ''}</button>`).join('');
+    // The phone bar fits 5 buttons: with more views, the last button becomes "More".
+    const all = views();
+    const shown = all.length <= 5 ? all : all.slice(0, 4);
+    const extra = all.length <= 5 ? [] : all.slice(4);
+    const moreActive = extra.some((v) => v.key === state.view);
+    $('#bottomnav').innerHTML = shown.map((v) => `<button data-view="${v.key}" class="${state.view === v.key ? 'active' : ''}">${svg(v.icon)}<span>${v.label}</span>${v.key === 'projects' && reviews ? `<span class="dot">${reviews}</span>` : ''}</button>`).join('')
+      + (extra.length ? `<button id="nav-more" class="${moreActive ? 'active' : ''}">${svg(moreActive ? extra.find((v) => v.key === state.view).icon : 'menu')}<span>${moreActive ? extra.find((v) => v.key === state.view).label : 'More'}</span></button>` : '');
+    const more = $('#nav-more');
+    if (more) more.onclick = () => {
+      const m = modal('More', `<div class="stage-list">${extra.map((v) => `<button data-more="${v.key}" class="${state.view === v.key ? 'current' : ''}">${svg(v.icon)}<span>${v.label}</span></button>`).join('')}</div>`, null, 'narrow');
+      m.el.querySelectorAll('[data-more]').forEach((b) => b.onclick = () => { m.close(); go(b.dataset.more); });
+    };
   }
 
   function go(view) { state.view = view; renderNav(); render(); window.scrollTo(0, 0); }
@@ -269,10 +284,8 @@
   }
 
   function topbar(title, extra) {
-    const showUsers = can('users_manage') && views().length > 5;
     return `<div class="topbar"><h1>${esc(title)}</h1><span class="sync" id="sync"></span>
       ${extra || ''}
-      ${showUsers ? `<button class="btn icon ghost mobile-only" data-view="users" title="Users">${svg('users')}</button>` : ''}
       <button class="btn icon" id="refresh-btn" title="Refresh">${svg('refresh')}</button></div>
       ${state.lastError && state.data ? `<div class="offline-bar">Showing your last synced data. ${esc(state.lastError)}</div>` : ''}`;
   }
@@ -280,15 +293,16 @@
   function render() {
     const main = $('#main');
     if (!state.data) { main.innerHTML = topbar(viewLabel()) + '<div class="loading"><div class="spinner"></div>Loading GlitchGrid…</div>'; bindTop(); renderSync(); return; }
-    const fn = { projects: renderProjects, ideas: renderIdeas, scheduler: renderScheduler, payments: renderPayments, archive: renderArchive, users: renderUsers }[state.view];
+    const fn = { projects: renderProjects, ideas: renderIdeas, scheduler: renderScheduler, payments: renderPayments, archive: renderArchive, finoggin: renderFinoggin, users: renderUsers }[state.view];
     main.innerHTML = fn ? fn() : '';
     bindTop();
     renderSync();
     if (state.view === 'users') loadUsers();
+    if (state.view === 'finoggin') loadFinoggin();
   }
   function viewLabel() { const v = views().find((x) => x.key === state.view); return v ? v.label : 'GlitchGrid'; }
   function bindTop() {
-    const r = $('#refresh-btn'); if (r) r.onclick = () => load();
+    const r = $('#refresh-btn'); if (r) r.onclick = () => (state.view === 'finoggin' ? finSync(false) : load());
     document.querySelectorAll('.mobile-only').forEach((el) => { el.style.display = window.innerWidth <= 820 ? '' : 'none'; });
     bindView();
   }
@@ -352,6 +366,7 @@
     if (v === 'payments') bindPayments();
     if (v === 'archive') bindArchive();
     if (v === 'users') bindUsers();
+    if (v === 'finoggin') bindFinoggin();
   }
 
   function findProject(id) { return (state.data.projects || []).find((p) => p.id === id); }
@@ -740,12 +755,233 @@
     });
   }
 
+  // ------------------------------------------------------------------ FINOGGIN
+  const FIN_TIPS = {
+    'Confirmed': 'You confirmed this code.',
+    'Length match': "An export in this code's folder is exactly the same length as the upload.",
+    'Best guess': 'Suggested from timing (no export with a matching length yet). Please check it.',
+    'No match': "Nothing in your FNG folders fits this upload, so it's probably not yours.",
+  };
+  const FIN_COLOURS = { 'Confirmed': '#6FD3A0', 'Length match': '#72C6E8', 'Best guess': '#F0B25E', 'No match': '#F08A97', 'Manual': '#BDB4FF' };
+  const finState = { data: null, loading: false, syncing: false, month: null, filter: null, showRemoved: false, error: null };
+  const monthKeyOf = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}`;
+  const monthLabel = (k) => { const [y, m] = k.split('-').map(Number); return `${MONTHS_LONG[m - 1]} ${y}`; };
+  const shiftMonth = (k, step) => { const [y, m] = k.split('-').map(Number); const i = y * 12 + (m - 1) + step; return `${Math.floor(i / 12)}-${pad(i % 12 + 1)}`; };
+  const fmtLen = (sec) => { sec = Number(sec) || 0; if (!sec) return ''; const h = Math.floor(sec / 3600), m = Math.floor(sec % 3600 / 60), x = sec % 60; return h ? `${h}:${pad(m)}:${pad(x)}` : `${m}:${pad(x)}`; };
+
+  async function loadFinoggin(force) {
+    if (!finState.month) finState.month = monthKeyOf(new Date());
+    if (finState.loading || (finState.data && !force)) return;
+    finState.loading = true;
+    try {
+      if (!finState.data) { finState.data = await api('finoggin.get', { sync: false }); if (state.view === 'finoggin') render(); }
+      if (can('finoggin_edit')) await finSync(true);
+    } catch (e) { finState.error = e.message; if (state.view === 'finoggin') render(); }
+    finally { finState.loading = false; }
+  }
+
+  async function finSync(quiet) {
+    if (finState.syncing) return;
+    finState.syncing = true; state.pending++; renderSync(); if (state.view === 'finoggin') render();
+    try {
+      const d = await api('finoggin.get', { sync: true });
+      finState.data = d; finState.error = null;
+      if (d.syncError) toast('Sync problem: ' + d.syncError, 'warning', 7000);
+      else if (!quiet || (d.sync && d.sync.added)) {
+        const s = d.sync || {};
+        toast(s.added ? `${s.added} new upload${s.added === 1 ? '' : 's'} found` + (s.late ? ` (${s.late} after a paid month)` : '') : 'Up to date', 'success');
+      }
+    } catch (e) { toast(e.message, 'error'); }
+    finally { finState.syncing = false; state.pending--; renderSync(); if (state.view === 'finoggin') render(); }
+  }
+
+  async function finAct(message, action, args) {
+    const done = busy(message);
+    try { finState.data = await api(action, args); render(); return true; }
+    catch (e) { toast(e.message, 'error'); return false; }
+    finally { done(); }
+  }
+
+  function finTotals(month) {
+    const inMonth = finState.data.entries.filter((e) => e.month === month);
+    const counted = inMonth.filter((e) => e.status !== 'Removed');
+    return { videos: counted.filter((e) => e.type === 'Video').length, shorts: counted.filter((e) => e.type === 'Short').length,
+      amount: counted.reduce((s, e) => s + (Number(e.amount) || 0), 0), check: counted.filter((e) => e.needsCheck).length, removed: inMonth.length - counted.length };
+  }
+
+  function renderFinoggin() {
+    const d = finState.data;
+    const month = finState.month || monthKeyOf(new Date());
+    const editable = can('finoggin_edit');
+    const head = topbar('Finoggin', `${editable ? `<button class="btn" id="fin-sync" ${finState.syncing ? 'disabled' : ''}>${svg('sync')}<span>${finState.syncing ? 'Syncing…' : 'Sync'}</span></button>` : ''}
+      ${editable ? `<button class="btn primary" id="fin-add" ${d && d.months[month] && d.months[month].paid ? 'disabled' : ''}>${svg('plus')}<span>Add</span></button>` : ''}`);
+    if (!d) return head + (finState.error ? `<div class="empty">Finoggin couldn't load: ${esc(finState.error)}</div>` : '<div class="loading"><div class="spinner"></div>Loading Finoggin uploads…</div>');
+    const s = d.settings;
+    const t = finTotals(month);
+    const rec = d.months[month];
+    const paid = !!(rec && rec.paid);
+    const f = finState.filter;
+    const card = (key, label, value, sub, cls) => `<button class="card ${f === key ? 'active' : ''} ${cls || ''}" data-fcard="${key}"><div class="k">${label}</div><div class="v">${value}${sub ? `<span class="small faint" style="font-weight:600"> ${sub}</span>` : ''}</div></button>`;
+    let entries = d.entries.filter((e) => e.month === month && (finState.showRemoved || e.status !== 'Removed'));
+    if (f === 'Video' || f === 'Short') entries = entries.filter((e) => e.type === f);
+    if (f === 'check') entries = entries.filter((e) => e.needsCheck);
+    entries.sort((a, b) => (b.needsCheck - a.needsCheck) || (a.liveDate < b.liveDate ? -1 : a.liveDate > b.liveDate ? 1 : 0));
+    const rows = entries.map((e) => {
+      const status = e.codeStatus || (e.source === 'Manual' ? 'Manual' : '');
+      const removed = e.status === 'Removed';
+      return `<div class="item ${e.needsCheck ? 'review' : ''}" data-fin="${esc(e.key)}" style="${removed ? 'opacity:.5' : ''}">
+        <div class="main"><div class="title" style="${removed ? 'text-decoration:line-through' : ''}">${esc(e.title)}${e.notes ? ' <span class="faint" title="' + esc(e.notes) + '">ⓘ</span>' : ''}</div>
+        <div class="sub"><span class="faint">${esc(nice(e.liveDate))}</span>
+          <span class="badge plain" style="--c:${e.type === 'Short' ? '#F28E80' : '#B9ABFF'}">${e.type}</span>
+          <span class="pid">${esc(e.code || '—')}</span>
+          ${removed ? '<span class="badge" style="--c:#6B7080">Removed</span>' : status ? `<span class="badge" style="--c:${FIN_COLOURS[status] || '#9095A3'}" title="${esc(FIN_TIPS[status] || 'Added by hand.')}">${esc(status)}</span>` : ''}
+          ${e.seconds ? `<span class="faint">${fmtLen(e.seconds)}</span>` : ''}</div></div>
+        <div style="font-weight:700">${money(e.amount)}</div></div>`;
+    }).join('');
+    const diff = paid && Math.abs((rec.amount || 0) - t.amount) > 0.001 ? ` · ${money(rec.amount)} paid, now ${money(t.amount)}` : '';
+    return head + `
+      <div class="toolbar"><button class="btn icon" id="fin-prev">${svg('left')}</button>
+        <div style="font-weight:700;font-size:16px;min-width:150px;text-align:center">${monthLabel(month)}</div>
+        <button class="btn icon" id="fin-next">${svg('right')}</button>
+        ${month !== monthKeyOf(new Date()) ? '<button class="btn small ghost" id="fin-today">This month</button>' : ''}
+        <span class="grow"></span>
+        ${paid ? `<span class="badge" style="--c:#6FD3A0">PAID${rec.paidOn ? ' · ' + esc(nice(rec.paidOn)) : ''}${esc(diff)}</span>` : ''}
+        ${editable ? `<button class="btn small ${paid ? '' : 'primary'}" id="fin-paid">${paid ? 'Unmark paid' : 'Mark month paid'}</button>` : ''}</div>
+      <div class="cards" style="grid-template-columns:repeat(4,1fr)">
+        ${card('Video', 'VIDEOS', t.videos, '× ' + money(s.videoRate))}${card('Short', 'SHORTS', t.shorts, '× ' + money(s.shortRate))}
+        ${card('total', paid ? 'PAID' : 'TOTAL DUE', money(t.amount), '', paid ? 'paid' : '')}${card('check', 'NEEDS CHECKING', t.check, '', t.check ? 'attn' : '')}</div>
+      <div class="toolbar"><span class="small faint grow">${entries.length} shown${t.removed ? ` · ${t.removed} removed` : ''} · tap an upload for options</span>
+        <label class="check small"><input type="checkbox" id="fin-removed" ${finState.showRemoved ? 'checked' : ''}>Show removed</label>
+        <a class="btn small ghost" href="${esc(d.sheetUrl)}" target="_blank" rel="noopener">${svg('sheet')}<span>Sheet</span></a>
+        ${editable ? `<button class="btn small ghost" id="fin-settings">${svg('gear')}<span>Settings</span></button>` : ''}</div>
+      <div class="list">${rows || `<div class="empty">${f === 'check' ? 'Nothing to check this month.' : 'Nothing logged for ' + monthLabel(month) + ' yet.'}</div>`}</div>`;
+  }
+
+  function bindFinoggin() {
+    const on = (id, fn) => { const el = $(id); if (el) el.onclick = fn; };
+    on('#fin-sync', () => finSync(false));
+    on('#fin-prev', () => { finState.month = shiftMonth(finState.month, -1); render(); });
+    on('#fin-next', () => { finState.month = shiftMonth(finState.month, 1); render(); });
+    on('#fin-today', () => { finState.month = monthKeyOf(new Date()); render(); });
+    on('#fin-add', finAddForm);
+    on('#fin-settings', finSettingsForm);
+    on('#fin-paid', finTogglePaid);
+    const rm = $('#fin-removed'); if (rm) rm.onchange = () => { finState.showRemoved = rm.checked; render(); };
+    document.querySelectorAll('[data-fcard]').forEach((el) => el.onclick = () => { const k = el.dataset.fcard; finState.filter = (k === 'total' || finState.filter === k) ? null : k; render(); });
+    document.querySelectorAll('[data-fin]').forEach((el) => el.onclick = () => finEntryMenu(el.dataset.fin));
+  }
+
+  function finEntryMenu(key) {
+    const d = finState.data;
+    const e = d.entries.find((x) => x.key === key);
+    if (!e) return;
+    const paid = !!(d.months[e.month] && d.months[e.month].paid);
+    const editable = can('finoggin_edit');
+    const other = e.type === 'Video' ? 'Short' : 'Video';
+    const status = e.codeStatus || (e.source === 'Manual' ? 'Manual' : '—');
+    const body = `<dl class="kv"><dt>Went live</dt><dd>${esc(nice(e.liveDate))}</dd><dt>Type</dt><dd>${e.type}</dd><dt>Code</dt><dd><span class="pid">${esc(e.code || '—')}</span> · ${esc(status)}</dd>
+      ${e.seconds ? `<dt>Length</dt><dd>${fmtLen(e.seconds)}</dd>` : ''}<dt>Amount</dt><dd>${money(e.amount)}</dd>${e.notes ? `<dt>Notes</dt><dd>${esc(e.notes)}</dd>` : ''}</dl>
+      ${FIN_TIPS[e.codeStatus] ? `<p class="small muted">${esc(FIN_TIPS[e.codeStatus])}</p>` : ''}
+      <div class="stage-list" style="margin-top:12px">
+        ${editable && e.status !== 'Removed' && e.code && e.codeStatus !== 'Confirmed' && e.source === 'YouTube' ? `<button data-fa="confirm">✓ Confirm ${esc(e.code)}</button>` : ''}
+        ${editable ? '<button data-fa="code">Set code…</button>' : ''}
+        ${e.link ? `<button data-fa="link">${e.source === 'YouTube' ? 'Open on YouTube' : 'Open link'}</button>` : ''}
+        ${editable && !paid ? `<button data-fa="type">Count as ${other} (${money(other === 'Short' ? d.settings.shortRate : d.settings.videoRate)})</button>` : ''}
+        ${editable && !paid ? (e.status !== 'Removed' ? '<button data-fa="remove">Remove (not mine)</button>' : '<button data-fa="putback">Put back</button>') : ''}
+        ${editable && !paid && e.source === 'Manual' ? '<button data-fa="delete" style="color:var(--danger)">Delete</button>' : ''}
+      </div>${paid ? '<p class="small faint">This month is paid, so it\'s locked.</p>' : ''}`;
+    const m = modal(esc(e.title), body, null, 'narrow');
+    m.el.querySelectorAll('[data-fa]').forEach((b) => b.onclick = async () => {
+      const a = b.dataset.fa;
+      if (a === 'link') { window.open(e.link, '_blank', 'noopener'); return; }
+      m.close();
+      if (a === 'confirm') await finAct('Confirming code…', 'finoggin.confirm', { key });
+      if (a === 'code') finCodePicker(e);
+      if (a === 'type') await finAct('Changing type…', 'finoggin.setType', { key, type: other });
+      if (a === 'remove') await finAct('Removing…', 'finoggin.removed', { key, removed: true });
+      if (a === 'putback') await finAct('Putting back…', 'finoggin.removed', { key, removed: false });
+      if (a === 'delete' && await confirmBox('Delete this item?', '"' + e.title + '" will be removed from the tracker.', 'Delete', true)) await finAct('Deleting…', 'finoggin.delete', { key });
+    });
+  }
+
+  function finCodeOptions(keep) {
+    const d = finState.data;
+    const used = new Set(d.entries.filter((x) => x.code && x.status !== 'Removed').map((x) => x.code));
+    return d.codes.filter((c) => !used.has(c.code) || c.code === keep)
+      .map((c) => `<option value="${esc(c.code)}">${esc(c.code)} · ${c.length ? fmtLen(c.length) : c.exports ? 'export processing' : 'no export yet'}</option>`).join('');
+  }
+
+  function finCodePicker(e) {
+    const prefix = finState.data.settings.codePrefix;
+    const body = `<p class="muted small" style="margin-top:0">Pick one of your ${esc(prefix)} folders, or type a code. Leave blank to clear it.</p>
+      <label class="field"><span>Code</span><input type="text" id="fc-code" list="fc-list" value="${esc(e.code || '')}" placeholder="e.g. ${esc(prefix)}-114" autocomplete="off"></label>
+      <datalist id="fc-list">${finCodeOptions(e.code)}</datalist>
+      ${e.seconds ? `<p class="small faint">This upload is ${fmtLen(e.seconds)} long.</p>` : ''}`;
+    const m = modal('Set code', body, '<button class="btn" data-close>Cancel</button><button class="btn primary" id="fc-save">Save</button>', 'narrow');
+    m.el.querySelector('#fc-save').onclick = async () => { const code = m.el.querySelector('#fc-code').value.trim(); m.close(); await finAct('Saving code…', 'finoggin.setCode', { key: e.key, code }); };
+  }
+
+  function finAddForm() {
+    const prefix = finState.data.settings.codePrefix;
+    const [y, mo] = finState.month.split('-').map(Number);
+    const today = new Date();
+    const def = (today.getFullYear() === y && today.getMonth() + 1 === mo) ? iso(today) : `${y}-${pad(mo)}-01`;
+    const body = `<form id="faform"><div class="row2"><label class="field"><span>Went live</span><input type="date" name="liveDate" value="${def}"></label>
+      <label class="field"><span>Type</span><select name="type"><option>Video</option><option>Short</option></select></label></div>
+      <label class="field"><span>Title *</span><input type="text" name="title"></label>
+      <label class="field"><span>Code</span><input type="text" name="code" list="fa-list" placeholder="e.g. ${esc(prefix)}-114 (optional)" autocomplete="off"></label><datalist id="fa-list">${finCodeOptions('')}</datalist>
+      <label class="field"><span>Link</span><input type="text" name="link" placeholder="Optional"></label>
+      <label class="field"><span>Notes</span><textarea name="notes" rows="2"></textarea></label></form>`;
+    const m = modal('Add a video or Short', body, '<button class="btn" data-close>Cancel</button><button class="btn primary" id="fa-save">Add</button>', 'narrow');
+    m.el.querySelector('#fa-save').onclick = async () => {
+      const fd = new FormData(m.el.querySelector('#faform'));
+      const v = (k) => String(fd.get(k) || '').trim();
+      if (!v('title')) { toast('Give it a title so you can recognise it later.', 'warning'); return; }
+      m.close();
+      const ld = parseDate(v('liveDate'));
+      if (ld) finState.month = monthKeyOf(ld);
+      await finAct('Adding…', 'finoggin.add', { liveDate: v('liveDate'), type: v('type'), title: v('title'), code: v('code'), link: v('link'), notes: v('notes') });
+    };
+  }
+
+  async function finTogglePaid() {
+    const month = finState.month;
+    const d = finState.data;
+    if (d.months[month] && d.months[month].paid) {
+      if (await confirmBox('Unmark ' + monthLabel(month) + ' as paid?', 'The month will be unlocked so it can be changed.', 'Unmark')) await finAct('Updating month…', 'finoggin.paid', { month, paid: false });
+      return;
+    }
+    const t = finTotals(month);
+    const extra = t.check ? ` ${t.check} upload(s) still need checking and will be locked as they are.` : '';
+    if (await confirmBox('Mark ' + monthLabel(month) + ' as paid?', `Videos: ${t.videos} · Shorts: ${t.shorts} · Total: ${money(t.amount)}. The month will be locked so nothing in it changes by accident.${extra}`, 'Mark paid')) {
+      await finAct('Marking month paid…', 'finoggin.paid', { month, paid: true });
+    }
+  }
+
+  function finSettingsForm() {
+    const s = finState.data.settings;
+    const body = `<form id="fsform"><label class="field"><span>Finoggin channel (@handle or link)</span><input type="text" name="channel" value="${esc(s.channel)}"></label>
+      <label class="field"><span>Drive folder with your FNG folders (link or ID)</span><input type="text" name="driveFolderId" value="${esc(s.driveFolderId)}"></label>
+      <div class="row2"><label class="field"><span>Code prefix</span><input type="text" name="codePrefix" value="${esc(s.codePrefix)}"></label>
+      <label class="field"><span>Track from</span><input type="date" name="trackFrom" value="${esc(iso(parseDate(s.trackFrom)))}"></label></div>
+      <div class="row2"><label class="field"><span>£ per video</span><input type="number" step="0.01" name="videoRate" value="${esc(s.videoRate)}"></label>
+      <label class="field"><span>£ per Short</span><input type="number" step="0.01" name="shortRate" value="${esc(s.shortRate)}"></label></div>
+      <p class="small faint">Each item keeps the price it was logged at. These settings are separate from the desktop app's.</p></form>`;
+    const m = modal('Finoggin settings', body, '<button class="btn" data-close>Cancel</button><button class="btn primary" id="fs-save">Save</button>', 'narrow');
+    m.el.querySelector('#fs-save').onclick = async () => {
+      const fd = new FormData(m.el.querySelector('#fsform'));
+      const settings = {}; ['channel', 'driveFolderId', 'codePrefix', 'trackFrom', 'videoRate', 'shortRate'].forEach((k) => { settings[k] = String(fd.get(k) || '').trim(); });
+      m.close();
+      if (await finAct('Saving settings…', 'finoggin.settings', { settings })) finSync(false);
+    };
+  }
+
   // ------------------------------------------------------------------ USERS
   let usersCache = null;
   const PRESETS = {
     'View only': ['projects_view', 'ideas_view', 'scheduler_view'],
     'Editor': ['projects_view', 'ideas_view', 'scheduler_view', 'scheduler_edit'],
-    'Manager': ['projects_view', 'projects_edit', 'reviews', 'ideas_view', 'ideas_edit', 'scheduler_view', 'scheduler_edit', 'archive_view'],
+    'Manager': ['projects_view', 'projects_edit', 'reviews', 'ideas_view', 'ideas_edit', 'scheduler_view', 'scheduler_edit', 'archive_view', 'finoggin_view'],
   };
   function renderUsers() {
     const list = usersCache ? usersCache.users.map((u) => `<div class="item" data-user="${esc(u.email)}"><div class="main">
