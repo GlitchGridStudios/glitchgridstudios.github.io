@@ -1,7 +1,7 @@
 // GlitchGrid service worker: keeps the app shell available offline and loads fast.
 // Data always comes live from the backend; the app keeps its own last-synced copy.
-const CACHE = 'glitchgrid-v1';
-const SHELL = ['./', 'index.html', 'styles.css?v=1', 'app.js?v=1', 'config.js?v=1', 'manifest.webmanifest',
+const CACHE = 'glitchgrid-v2';
+const SHELL = ['./', 'index.html', 'styles.css?v=2', 'app.js?v=2', 'config.js?v=2', 'manifest.webmanifest',
   'icons/logo.png', 'icons/icon-192.png', 'icons/favicon.png'];
 
 self.addEventListener('install', (e) => {
