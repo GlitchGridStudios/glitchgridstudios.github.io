@@ -1,0 +1,8 @@
+[{
+  "relation": ["delegate_permission/common.handle_all_urls"],
+  "target": {
+    "namespace": "android_app",
+    "package_name": "com.glitchgridstudios.projectmanager",
+    "sha256_cert_fingerprints": ["97:7F:7E:0E:56:49:A7:DC:49:B1:27:A7:C8:87:46:03:30:1E:C4:D3:3E:3E:09:62:75:72:5C:94:1D:6D:D2:78"]
+  }
+}]
