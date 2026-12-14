@@ -12,7 +12,7 @@
  * Setup: see SETUP.md.
  */
 
-const API_VERSION = '1.0.0';
+const API_VERSION = '1.1.0';
 
 // ---------------------------------------------------------------------------
 // Settings — same values as the desktop app's config.json.
@@ -63,6 +63,8 @@ const PERMISSIONS = [
   ['payments_edit', 'Mark payments ready'],
   ['archive_view', 'See archive'],
   ['archive_edit', 'Restore / delete archived'],
+  ['finoggin_view', 'See Finoggin tracker'],
+  ['finoggin_edit', 'Edit Finoggin tracker'],
   ['users_manage', 'Manage users'],
 ];
 
@@ -85,7 +87,7 @@ function doPost(e) {
   try {
     req = JSON.parse((e && e.postData && e.postData.contents) || '{}');
     const user = authenticate_(req.idToken);
-    const action = ACTIONS[req.action];
+    const action = ACTIONS[req.action] || (typeof FIN_ACTIONS !== 'undefined' ? FIN_ACTIONS[req.action] : null);
     if (!action) throw userError_('Unknown action: ' + req.action);
     (action.perms || []).forEach(function (p) {
       if (!user.perms[p]) throw userError_("You don't have permission to do that.", 'forbidden');
@@ -1541,6 +1543,9 @@ function checkSetup() {
   ok('Shared project details tab', function () { return Object.keys(loadMeta_().projects).length + ' projects'; });
   ok('App Users tab', function () { return readUsers_().length + ' extra user(s)'; });
   ok('Drive projects folder', function () { return DriveApp.getFolderById(CONFIG.projectsParentFolderId).getName(); });
+  ok('Finoggin tracker sheet', function () { return finLoad_().entries.length + ' logged upload(s)'; });
+  ok('Finoggin YouTube channel', function () { return finChannel_(finSettings_()).title; });
+  ok('Finoggin FNG folders', function () { return Object.keys(finScanCodes_(finSettings_())).length + ' code folder(s)'; });
   console.log(report.join('\n'));
   return report.join('\n');
 }
