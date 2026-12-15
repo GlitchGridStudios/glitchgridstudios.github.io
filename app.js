@@ -1,1094 +1,882 @@
-/* GlitchGrid Online — web + Android app. Plain JavaScript, no build step. */
+/* GlitchGrid v3 — web app on Supabase.
+ * Plain JS, no build step. Data rules (approvals, handovers, reviews, permissions) live in the
+ * database, so this file only shows things and calls the database functions. */
 (function () {
   'use strict';
 
   const CFG = window.GG_CONFIG || {};
-  const STAGE_COLOURS = {
-    'Planning': '#A3ABBD', 'Ready to Record': '#E8C66E', 'Awaiting Footage': '#EDA65C', 'Ready to Edit': '#B9ABFF',
-    'Editing': '#93ADFF', 'QC': '#F2B672', 'Revisions': '#F28E80', 'Ready to Upload': '#6FD3A0',
-    'Scheduled': '#72C6E8', 'Completed': '#83CF93',
-  };
-  const STATUS_COLOURS = { 'not started': '#9095A3', 'in progress': '#EDA65C', 'pending review': '#BDB4FF', 'adjustments': '#F08A97', 'complete': '#6FD3A0' };
-  const SUMMARY = [
-    ['total', 'ALL', null], ['planning', 'PLANNING', ['Planning']], ['recording', 'RECORDING', ['Ready to Record', 'Awaiting Footage']],
-    ['editing', 'EDITING', ['Ready to Edit', 'Editing', 'QC', 'Revisions']], ['review', 'NEEDS REVIEW', null], ['upload', 'UPLOADING', ['Ready to Upload', 'Scheduled']],
-  ];
-  const ICONS = {
-    projects: '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>',
-    ideas: '<path d="M9 18h6M10 21h4M12 3a6 6 0 0 0-4 10.5c.8.8 1 1.5 1 2.5h6c0-1 .2-1.7 1-2.5A6 6 0 0 0 12 3z"/>',
-    scheduler: '<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/>',
-    payments: '<rect x="2" y="6" width="20" height="13" rx="2"/><path d="M2 10h20M6 15h4"/>',
-    archive: '<rect x="3" y="4" width="18" height="5" rx="1"/><path d="M5 9v10a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V9M10 13h4"/>',
-    finoggin: '<rect x="3" y="5" width="18" height="14" rx="3"/><path d="M10 9.5v5l4.5-2.5z"/>',
-    sync: '<path d="M4 12a8 8 0 0 1 13.7-5.7L20 8M20 4v4h-4M20 12a8 8 0 0 1-13.7 5.7L4 16M4 20v-4h4"/>',
-    gear: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/>',
-    sheet: '<rect x="4" y="3" width="16" height="18" rx="2"/><path d="M4 9h16M4 15h16M10 3v18"/>',
-    menu: '<path d="M4 6h16M4 12h16M4 18h16"/>',
-    users: '<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0M16 4.5a3.5 3.5 0 0 1 0 7M18 14a6.5 6.5 0 0 1 3.5 6"/>',
-    refresh: '<path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7"/>',
-    plus: '<path d="M12 5v14M5 12h14"/>', close: '<path d="M6 6l12 12M18 6L6 18"/>', more: '<circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/>',
-    folder: '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>',
-    left: '<path d="M15 6l-6 6 6 6"/>', right: '<path d="M9 6l6 6-6 6"/>', check: '<path d="M5 12l5 5 9-10"/>',
-  };
-  const svg = (name) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${ICONS[name] || ''}</svg>`;
+  const TEST = window.GG_TEST || null;   // set only by the local test harness
+  let sb = null;
 
-  const state = {
-    token: null, me: null, data: null, view: 'projects', loading: false, lastError: null,
-    filter: { search: '', stage: '', card: null }, schedView: 'list', calMonth: null, pending: 0, deepLink: null,
+  const STAGES = ['Ready to Record', 'Awaiting Footage', 'Ready to Edit', 'Editing', 'QC', 'Revisions', 'Ready to Upload', 'Scheduled', 'Completed'];
+  const PRE_EDIT = ['Ready to Record', 'Awaiting Footage'];
+  const IDEA_COLS = [['new', 'New ideas'], ['pending', 'Pending approval'], ['prep', 'Preparation'], ['ready', 'Ready']];
+  const STATUS_LABEL = { none: 'No approval', pending: 'Pending approval', single: 'Single approved', double: 'Double approved', feedback: 'Feedback provided' };
+  const EDIT_LABEL = { not_started: 'Not started', in_progress: 'In progress', pending_review: 'Pending review', adjustments: 'Adjustments', complete: 'Complete' };
+  const ROLE_LABEL = { owner: 'Owner', admin: 'Admin', production_manager: 'Production manager', editor: 'Editor', member: 'Member' };
+  const BRIEF = [['idea', 'Idea'], ['draft_package', 'Draft package'], ['recording_notes', 'Recording notes'], ['inspiration', 'Inspiration']];
+
+  const S = {
+    user: null, me: null, workspaces: [], ws: null, access: null,
+    channels: [], members: [], profiles: {}, ideas: [], votes: [], projects: [],
+    view: null, channel: 'all', ideaCol: 'pending', pipeCol: 'record', pipeTab: 'board', editsFilter: 'active', settingsTab: 'workspace',
+    finMonth: null, modalOpen: false, rt: null,
   };
 
   // ------------------------------------------------------------------ helpers
-  const $ = (sel, root) => (root || document).querySelector(sel);
-  const esc = (v) => String(v === null || v === undefined ? '' : v).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-  const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-  const MONTHS_LONG = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+  const $ = (s, r) => (r || document).querySelector(s);
+  const $$ = (s, r) => Array.from((r || document).querySelectorAll(s));
+  const esc = (v) => String(v == null ? '' : v).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const today = () => new Date().toISOString().slice(0, 10);
+  const fmtDate = (d) => { if (!d) return ''; const x = new Date(d.length <= 10 ? d + 'T12:00:00' : d); return x.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: x.getFullYear() === new Date().getFullYear() ? undefined : 'numeric' }); };
+  const fmtWhen = (d) => { const x = new Date(d); const s = (Date.now() - x) / 1000; if (s < 60) return 'just now'; if (s < 3600) return Math.floor(s / 60) + 'm ago'; if (s < 86400) return Math.floor(s / 3600) + 'h ago'; return fmtDate(d); };
+  const money = (n) => '£' + Number(n || 0).toLocaleString('en-GB', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const P = () => (S.access && S.access.perms) || {};
+  const can = (k) => !!P()[k];
+  const isAdmin = () => !!(S.access && S.access.admin);
+  const uid = () => S.user && S.user.id;
+  const chan = (id) => S.channels.find((c) => c.id === id) || { name: '?', color: '#6b7080', prefix: '?' };
+  const prof = (id) => S.profiles[id] || null;
+  const name = (id) => { const p = prof(id); return p ? (p.display_name || p.email) : (id ? 'Someone' : '—'); };
+  const initials = (id) => { const n = name(id); return n.split(/[\s@.]+/).filter(Boolean).slice(0, 2).map((x) => x[0].toUpperCase()).join('') || '?'; };
+  const avatar = (id) => { const p = prof(id); return p && p.avatar_url ? `<span class="av"><img src="${esc(p.avatar_url)}" alt="" referrerpolicy="no-referrer"></span>` : `<span class="av" aria-hidden="true">${esc(initials(id))}</span>`; };
+  const who = (id, label) => `<span class="who">${avatar(id)}${esc(label || name(id))}</span>`;
+  const chanChip = (id) => { const c = chan(id); return `<span class="chip" style="background:${esc(c.color)}22;color:${esc(c.color)}">${esc(c.name)}</span>`; };
+  const stChip = (st) => `<span class="chip st-${esc(st)}">${esc(STATUS_LABEL[st] || st)}</span>`;
+  const esChip = (st) => st ? `<span class="chip es-${esc(st)}">${esc(EDIT_LABEL[st] || st)}</span>` : '';
+  const inChannel = (row) => S.channel === 'all' || row.channel_id === S.channel;
+  const driveId = (t) => { t = String(t || '').trim(); const m = t.match(/\/folders\/([\w-]{10,})/) || t.match(/[?&]id=([\w-]{10,})/); return m ? m[1] : (/^[\w-]{10,}$/.test(t) ? t : null); };
+  const needVotes = () => (S.ws && S.ws.approvals_needed) || 2;
 
-  function makeDate(y, m, d) { if (y < 100) y += 2000; if (m < 1 || m > 12 || d < 1 || d > 31) return null; const dt = new Date(y, m - 1, d); return dt.getMonth() === m - 1 ? dt : null; }
-  function parseDate(text) {
-    text = String(text || '').trim();
-    if (!text) return null;
-    let m = text.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/); if (m) return makeDate(+m[1], +m[2], +m[3]);
-    m = text.match(/^(\d{1,2})\/(\d{1,2})\/(\d{2}|\d{4})$/); if (m) return makeDate(+m[3], +m[2], +m[1]) || makeDate(+m[3], +m[1], +m[2]);
-    m = text.match(/^(\d{1,2})\s+([A-Za-z]{3,})\s+(\d{4})$/);
-    if (m) { const i = MONTHS.findIndex((x) => x.toLowerCase() === m[2].slice(0, 3).toLowerCase()); if (i >= 0) return makeDate(+m[3], i + 1, +m[1]); }
-    return null;
+  function toast(msg, kind) {
+    const t = document.createElement('div');
+    t.className = 'toast ' + (kind || '');
+    t.textContent = msg;
+    $('#toasts').appendChild(t);
+    setTimeout(() => t.remove(), kind === 'error' ? 6000 : 3200);
   }
-  const pad = (n) => ('0' + n).slice(-2);
-  const iso = (d) => d ? `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}` : '';
-  const uk = (d) => d ? `${pad(d.getDate())}/${pad(d.getMonth() + 1)}/${d.getFullYear()}` : '';
-  const nice = (text) => { const d = parseDate(text); return d ? `${d.getDate()} ${MONTHS[d.getMonth()]} ${d.getFullYear()}` : (text || ''); };
-  const todayIso = () => iso(new Date());
-  const parentOf = (uid) => String(uid || '').replace(/-S\d+$/i, '');
-  const money = (n) => '£' + (Number(n) || 0).toFixed(2).replace(/\.00$/, '');
-  const can = (perm) => !!(state.me && state.me.perms && state.me.perms[perm]);
-  const stageBadge = (s) => `<span class="badge" style="--c:${STAGE_COLOURS[s] || '#9095A3'}">${esc(s || '—')}</span>`;
-  const statusBadge = (s) => `<span class="badge" style="--c:${STATUS_COLOURS[String(s || '').toLowerCase()] || '#9095A3'}">${esc(s || 'Not Started')}</span>`;
-
-  function toast(msg, kind, ms) {
-    const el = document.createElement('div');
-    el.className = 'toast ' + (kind || '');
-    el.textContent = msg;
-    $('#toasts').appendChild(el);
-    setTimeout(() => el.remove(), ms || (kind === 'error' ? 6000 : 3000));
-  }
-
-  function busy(message) {
-    const el = document.createElement('div');
-    el.className = 'busy-overlay';
-    el.innerHTML = `<div class="box"><div class="spinner"></div><div>${esc(message || 'Working…')}</div></div>`;
-    document.body.appendChild(el);
-    return () => el.remove();
+  function fail(e) { console.error(e); toast(friendly(e), 'error'); }
+  function friendly(e) {
+    const m = (e && (e.message || e.error_description || e.error)) || String(e);
+    if (/row-level security|permission denied/i.test(m)) return "You don't have permission to do that.";
+    if (/duplicate key/i.test(m)) return 'That already exists.';
+    if (/Failed to fetch|NetworkError/i.test(m)) return "Can't reach GlitchGrid right now. Check your connection and try again.";
+    return m;
   }
 
-  // ------------------------------------------------------------------ sign-in
-  const TOKEN_KEY = 'gg_id_token';
-  function tokenExp(tok) {
-    try { return JSON.parse(atob(tok.split('.')[1].replace(/-/g, '+').replace(/_/g, '/'))).exp * 1000; } catch (e) { return 0; }
-  }
-  function tokenEmail(tok) {
-    try { return JSON.parse(atob(tok.split('.')[1].replace(/-/g, '+').replace(/_/g, '/'))).email; } catch (e) { return ''; }
-  }
-  function validToken(tok) { return tok && tokenExp(tok) - Date.now() > 60 * 1000; }
+  // ------------------------------------------------------------------ data layer
+  function wrap(res) { if (res.error) throw res.error; return res.data; }
+  const db = TEST ? {
+    async call(body) {
+      const r = await fetch(TEST.url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(Object.assign({ uid: TEST.uid }, body)) });
+      const j = await r.json(); if (j.error) throw j.error; return j.data;
+    },
+    list(table, o) { return this.call({ op: 'list', table, o: o || {} }); },
+    insert(table, row) { return this.call({ op: 'insert', table, row }); },
+    update(table, match, patch) { return this.call({ op: 'update', table, match, patch }); },
+    remove(table, match) { return this.call({ op: 'remove', table, match }); },
+    rpc(fn, args) { return this.call({ op: 'rpc', fn, args: args || {} }); },
+  } : {
+    async list(table, o) {
+      o = o || {};
+      let q = sb.from(table).select(o.select || '*');
+      Object.entries(o.eq || {}).forEach(([k, v]) => { q = v === null ? q.is(k, null) : q.eq(k, v); });
+      Object.entries(o.in || {}).forEach(([k, v]) => { q = q.in(k, v); });
+      (o.order || []).forEach(([c, asc]) => { q = q.order(c, { ascending: !!asc }); });
+      if (o.limit) q = q.limit(o.limit);
+      return wrap(await q);
+    },
+    async insert(table, row) { return wrap(await sb.from(table).insert(row).select().single()); },
+    async update(table, match, patch) {
+      let q = sb.from(table).update(patch);
+      Object.entries(match).forEach(([k, v]) => { q = q.eq(k, v); });
+      return wrap(await q.select());
+    },
+    async remove(table, match) {
+      let q = sb.from(table).delete();
+      Object.entries(match).forEach(([k, v]) => { q = q.eq(k, v); });
+      return wrap(await q);
+    },
+    async rpc(fn, args) { return wrap(await sb.rpc(fn, args || {})); },
+  };
 
-  let tokenWaiters = [];
-  function onCredential(resp) {
-    state.token = resp.credential;
-    try { localStorage.setItem(TOKEN_KEY, state.token); localStorage.setItem('gg_hint', tokenEmail(state.token)); } catch (e) { /* ignore */ }
-    const waiters = tokenWaiters; tokenWaiters = [];
-    waiters.forEach((w) => w.resolve(state.token));
-    if (!state.me) start();
-  }
+  // ------------------------------------------------------------------ icons
+  const ICON = {
+    ideation: '<path d="M9 18h6M10 22h4M12 2a7 7 0 0 0-4 12.7V17h8v-2.3A7 7 0 0 0 12 2z"/>',
+    pipeline: '<rect x="3" y="4" width="5" height="16" rx="1"/><rect x="10" y="4" width="5" height="10" rx="1"/><rect x="17" y="4" width="4" height="13" rx="1"/>',
+    editing: '<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0M16 4.5a3.5 3.5 0 0 1 0 7M21.5 20a6.5 6.5 0 0 0-4-6"/>',
+    myedits: '<path d="m15 5 4 4L8 20H4v-4z"/>',
+    schedule: '<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M16 3v4M8 3v4M3 11h18"/>',
+    payments: '<rect x="2" y="6" width="20" height="13" rx="2"/><path d="M2 10h20"/>',
+    archive: '<rect x="3" y="4" width="18" height="5" rx="1"/><path d="M5 9v10h14V9M10 13h4"/>',
+    finoggin: '<path d="M4 19V9M10 19V5M16 19v-7M22 19H2"/>',
+    settings: '<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1 7 17M17 7l2.1-2.1"/>',
+    more: '<circle cx="5" cy="12" r="1.5"/><circle cx="12" cy="12" r="1.5"/><circle cx="19" cy="12" r="1.5"/>',
+    plus: '<path d="M12 5v14M5 12h14"/>', folder: '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>',
+    x: '<path d="M18 6 6 18M6 6l12 12"/>', check: '<path d="m5 12 5 5L20 7"/>', refresh: '<path d="M21 12a9 9 0 1 1-3-6.7L21 8M21 3v5h-5"/>',
+  };
+  const svg = (k) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICON[k] || ''}</svg>`;
 
-  function initGoogle() {
-    if (!window.google || !google.accounts || !google.accounts.id) { setTimeout(initGoogle, 150); return; }
-    if (!CFG.CLIENT_ID || CFG.CLIENT_ID.indexOf('PASTE_') === 0) { showSignInError('This copy of GlitchGrid has not been set up yet (missing Google client ID in config.js).'); return; }
-    let hint = ''; try { hint = localStorage.getItem('gg_hint') || ''; } catch (e) { /* ignore */ }
-    google.accounts.id.initialize({
-      client_id: CFG.CLIENT_ID, callback: onCredential, auto_select: true, cancel_on_tap_outside: false,
-      login_hint: hint || undefined, use_fedcm_for_prompt: true, itp_support: true,
-    });
-    const btn = $('#gbtn');
-    btn.innerHTML = '';
-    google.accounts.id.renderButton(btn, { theme: 'filled_black', size: 'large', shape: 'pill', text: 'signin_with', width: 280 });
-    if (validToken(state.token)) start();
-    else google.accounts.id.prompt();
-  }
+  const VIEWS = [
+    { id: 'ideation', label: 'Ideation', show: () => can('ideas_view') },
+    { id: 'pipeline', label: 'Pipeline', show: () => can('projects_view') },
+    { id: 'editing', label: 'Editing', show: () => can('editing_manage') || can('review') },
+    { id: 'myedits', label: 'My edits', show: () => S.access && (S.access.role === 'editor' || S.projects.some((p) => p.assigned_editor === uid())) },
+    { id: 'schedule', label: 'Scheduler', show: () => can('schedule_view') },
+    { id: 'payments', label: 'Payments', show: () => can('payments_view') },
+    { id: 'archive', label: 'Archive', show: () => can('projects_view') },
+    { id: 'finoggin', label: 'Finoggin', show: () => can('finoggin_view') && S.channels.some((c) => c.extras && c.extras.uploads_tracker) },
+    { id: 'settings', label: 'Settings', show: () => isAdmin() },
+  ];
+  const visibleViews = () => VIEWS.filter((v) => v.show());
 
-  /** Get a fresh sign-in token without bothering the user if possible. */
-  function refreshToken() {
-    return new Promise((resolve, reject) => {
-      tokenWaiters.push({ resolve, reject });
-      try { google.accounts.id.prompt((n) => {
-        if (n && (n.isNotDisplayed && n.isNotDisplayed() || n.isSkippedMoment && n.isSkippedMoment())) {
-          const w = tokenWaiters; tokenWaiters = [];
-          w.forEach((x) => x.reject(new Error('signin')));
-        }
-      }); } catch (e) { reject(e); }
-    });
+  // ------------------------------------------------------------------ boot and sign-in
+  function extras() {
+    // Offline shell and fast start (the data itself always comes live from Supabase).
+    if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
+    // On an Android phone's browser (not inside the app), offer the Android app.
+    const inApp = /source=app/.test(location.search) || window.matchMedia('(display-mode: standalone)').matches;
+    if (CFG.APK_URL && /Android/i.test(navigator.userAgent) && !inApp) ['#apk-link', '#apk-link-signin'].forEach((s) => { const a = $(s); if (a) { a.href = CFG.APK_URL; a.classList.remove('hidden'); } });
   }
-
-  function showSignIn(message) {
-    $('#signin').classList.remove('hidden');
-    $('#app').classList.add('hidden');
-    if (message) showSignInError(message);
-  }
-  function showSignInError(message) { const el = $('#signin-err'); el.textContent = message; el.classList.remove('hidden'); }
-
-  function signOut() {
-    try { localStorage.removeItem(TOKEN_KEY); localStorage.removeItem('gg_cache'); } catch (e) { /* ignore */ }
-    state.token = null; state.me = null; state.data = null;
-    if (window.google && google.accounts) google.accounts.id.disableAutoSelect();
-    $('#signin-err').classList.add('hidden');
-    showSignIn();
-  }
-
-  // ------------------------------------------------------------------ API
-  async function api(action, args, retried) {
-    if (!validToken(state.token)) {
-      try { await refreshToken(); } catch (e) { showSignIn('Please sign in again.'); throw new Error('Please sign in again.'); }
-    }
-    let res;
+  async function boot() {
+    extras();
+    $('#google-btn').onclick = signIn;
+    $('#signout').onclick = signOut;
+    $('#ws-select').onchange = (e) => openWorkspace(e.target.value);
     try {
-      res = await fetch(CFG.API_URL, { method: 'POST', body: JSON.stringify({ idToken: state.token, action, args: args || {} }), redirect: 'follow' });
-    } catch (e) {
-      throw new Error(navigator.onLine ? "Couldn't reach GlitchGrid's server. Try again." : "You're offline.");
-    }
-    let body;
-    try { body = await res.json(); } catch (e) { throw new Error('The server sent an unexpected reply (' + res.status + ').'); }
-    if (!body.ok) {
-      if (body.code === 'auth' && !retried) {
-        state.token = null;
-        try { await refreshToken(); } catch (e) { showSignIn('Please sign in again.'); throw new Error('Please sign in again.'); }
-        return api(action, args, true);
-      }
-      if (body.code === 'no_access') { showSignIn(body.error); }
-      const err = new Error(body.error || 'Something went wrong.'); err.code = body.code; throw err;
-    }
-    return body.result;
+      if (TEST) { S.user = { id: TEST.uid, email: TEST.email }; return afterSignIn(); }
+      if (!window.supabase || !CFG.SUPABASE_URL) throw new Error('GlitchGrid couldn’t load. Refresh the page.');
+      sb = window.supabase.createClient(CFG.SUPABASE_URL, CFG.SUPABASE_KEY, { auth: { persistSession: true, detectSessionInUrl: true, flowType: 'pkce' } });
+      sb.auth.onAuthStateChange((ev, session) => {
+        if (ev === 'SIGNED_OUT') showSignIn();
+        if (ev === 'SIGNED_IN' && session && !S.user) { S.user = session.user; afterSignIn(); }
+      });
+      const { data } = await sb.auth.getSession();
+      if (data && data.session) { S.user = data.session.user; await afterSignIn(); }
+      else showSignIn();
+    } catch (e) { showSignIn(friendly(e)); }
   }
-
-  /** Run a change: shows a spinner, reports errors, refreshes after. */
-  async function act(message, action, args, opts) {
-    opts = opts || {};
-    const done = opts.quiet ? null : busy(message);
-    if (opts.quiet) { state.pending++; renderSync(); }
-    try {
-      const result = await api(action, args);
-      if (opts.success) toast(opts.success, 'success');
-      if (opts.refresh !== false) await load(true);
-      return result;
-    } catch (e) {
-      toast(e.message, 'error');
-      if (opts.quiet) await load(true);
-      throw e;
-    } finally {
-      if (done) done();
-      if (opts.quiet) { state.pending--; renderSync(); }
-    }
+  function showSignIn(err) {
+    $('#boot').classList.add('hidden'); $('#app').classList.add('hidden'); $('#signin').classList.remove('hidden');
+    const box = $('#signin-err'); box.classList.toggle('hidden', !err); box.textContent = err || '';
   }
-
-  // ------------------------------------------------------------------ boot + load
-  async function start() {
-    if (state.starting) return;
-    state.starting = true;
+  async function signIn() {
     try {
-      state.me = await api('me');
-      $('#signin').classList.add('hidden');
+      const { error } = await sb.auth.signInWithOAuth({ provider: 'google', options: { redirectTo: location.origin + location.pathname, queryParams: { prompt: 'select_account' } } });
+      if (error) throw error;
+    } catch (e) { showSignIn(friendly(e)); }
+  }
+  async function signOut() { if (sb) await sb.auth.signOut(); location.reload(); }
+
+  async function afterSignIn() {
+    $('#signin').classList.add('hidden');
+    try {
+      const me = await db.list('profiles', { eq: { id: uid() } });
+      S.me = me[0] || { id: uid(), email: S.user.email };
+      S.profiles[uid()] = S.me;
+      S.workspaces = await db.list('workspaces', { order: [['created_at', true]] });
+      $('#me-name').textContent = S.me.display_name || S.me.email;
+      $('#boot').classList.add('hidden');
+      if (!S.workspaces.length) return noWorkspace();
       $('#app').classList.remove('hidden');
-      $('#me-email').textContent = state.me.email;
-      if (CFG.APK_URL) { const a = $('#apk-link'); a.href = CFG.APK_URL; a.classList.remove('hidden'); }
-      try { const c = JSON.parse(localStorage.getItem('gg_cache') || 'null'); if (c && c.email === state.me.email) state.data = c.data; } catch (e) { /* ignore */ }
-      if (!can('projects_view') && !can('reviews')) state.view = firstView();
-      renderNav();
-      render();
-      await load();
-      openDeepLink();
-    } catch (e) {
-      if (e.code !== 'no_access') showSignIn(e.message);
-    } finally { state.starting = false; }
+      const saved = localStorage.getItem('gg.ws');
+      await openWorkspace((S.workspaces.find((w) => w.id === saved) || S.workspaces[0]).id);
+    } catch (e) { showSignIn(friendly(e)); }
+  }
+  function noWorkspace() {
+    $('#signin').classList.remove('hidden');
+    $('#signin-text').innerHTML = `You're signed in as <b>${esc(S.user.email)}</b>, but you haven't been added to a workspace yet. Ask the person who runs your workspace to invite this email.`;
+    $('#google-btn').textContent = 'Sign out'; $('#google-btn').onclick = signOut;
   }
 
-  function firstView() { return views().length ? views()[0].key : 'projects'; }
-
-  async function load(silent) {
-    if (state.loading) return;
-    state.loading = true; state.lastLoad = Date.now(); renderSync();
+  async function openWorkspace(id) {
+    S.ws = S.workspaces.find((w) => w.id === id);
+    localStorage.setItem('gg.ws', id);
+    $('#ws-select').innerHTML = S.workspaces.map((w) => `<option value="${esc(w.id)}" ${w.id === id ? 'selected' : ''}>${esc(w.name)}</option>`).join('');
+    $('#main').innerHTML = '<div class="loading"><div class="spinner"></div></div>';
     try {
-      state.data = await api('dashboard');
-      state.lastError = null;
-      try { localStorage.setItem('gg_cache', JSON.stringify({ email: state.me.email, data: state.data })); } catch (e) { /* ignore */ }
-      const errs = Object.keys(state.data.errors || {});
-      if (errs.length && !silent) toast('Some data could not load: ' + errs.join(', '), 'warning', 6000);
-    } catch (e) {
-      state.lastError = e.message;
-      if (!silent || !state.data) toast(e.message, 'error');
-    } finally {
-      state.loading = false;
-      renderNav(); render();
-    }
+      S.access = await db.rpc('my_access', { ws: id });
+      S.channel = localStorage.getItem('gg.ch.' + id) || 'all';
+      await loadAll();
+      if (S.channel !== 'all' && !S.channels.some((c) => c.id === S.channel)) S.channel = 'all';
+      const views = visibleViews();
+      const want = localStorage.getItem('gg.view');
+      S.view = views.some((v) => v.id === want) ? want : (views[0] ? views[0].id : null);
+      renderNav(); render(); subscribe();
+    } catch (e) { fail(e); }
   }
 
-  function openDeepLink() {
-    const params = new URLSearchParams(location.search);
-    const id = params.get('project');
-    if (!id || !state.data || !state.data.projects) return;
-    const p = state.data.projects.find((x) => x.id === id);
-    if (p) { state.view = 'projects'; renderNav(); render(); showProject(p); }
-    history.replaceState(null, '', location.pathname);
+  async function loadAll() {
+    const ws = S.ws.id;
+    const [channels, members] = await Promise.all([
+      db.list('channels', { eq: { workspace_id: ws, archived: false }, order: [['sort', true], ['name', true]] }),
+      db.list('workspace_members', { eq: { workspace_id: ws } }),
+    ]);
+    S.channels = channels; S.members = members;
+    const ids = Array.from(new Set(members.map((m) => m.user_id).concat([uid()])));
+    const profs = await db.list('profiles', { in: { id: ids } });
+    const owners = await db.list('profiles', { eq: { is_app_owner: true } }).catch(() => []);
+    profs.concat(owners).forEach((p) => { S.profiles[p.id] = p; });
+    await loadWork();
+  }
+  async function loadWork() {
+    const ws = S.ws.id;
+    const tasks = [];
+    tasks.push(can('ideas_view') ? db.list('ideas', { eq: { workspace_id: ws }, order: [['position', false]] }) : Promise.resolve([]));
+    tasks.push(db.list('projects', { eq: { workspace_id: ws, archived: false }, order: [['code', true]] }));
+    const [ideas, projects] = await Promise.all(tasks);
+    S.ideas = ideas; S.projects = projects;
+    S.votes = ideas.length ? await db.list('idea_votes', { in: { idea_id: ideas.map((i) => i.id) } }) : [];
   }
 
-  // ------------------------------------------------------------------ navigation
-  function views() {
-    const v = [];
-    if (can('projects_view') || can('reviews')) v.push({ key: 'projects', label: 'Projects', icon: 'projects' });
-    if (can('ideas_view')) v.push({ key: 'ideas', label: 'Ideas', icon: 'ideas' });
-    if (can('scheduler_view')) v.push({ key: 'scheduler', label: 'Scheduler', icon: 'scheduler' });
-    if (can('payments_view')) v.push({ key: 'payments', label: 'Payments', icon: 'payments' });
-    if (can('archive_view')) v.push({ key: 'archive', label: 'Archive', icon: 'archive' });
-    if (can('finoggin_view')) v.push({ key: 'finoggin', label: 'Finoggin', icon: 'finoggin' });
-    if (can('users_manage')) v.push({ key: 'users', label: 'Users', icon: 'users' });
-    return v;
+  let refreshTimer = null;
+  function scheduleRefresh() {
+    clearTimeout(refreshTimer);
+    refreshTimer = setTimeout(async () => { try { await loadWork(); if (!S.modalOpen) { renderNav(); render(); } } catch (e) { console.warn(e); } }, 400);
+  }
+  async function refresh() { await loadWork(); renderNav(); render(); }
+  function subscribe() {
+    if (!sb) return;
+    try {
+      if (S.rt) sb.removeChannel(S.rt);
+      const f = 'workspace_id=eq.' + S.ws.id;
+      S.rt = sb.channel('ws-' + S.ws.id)
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'ideas', filter: f }, scheduleRefresh)
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'projects', filter: f }, scheduleRefresh)
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'idea_votes' }, scheduleRefresh)
+        .subscribe();
+    } catch (e) { console.warn('live updates unavailable', e); }
   }
 
+  // ------------------------------------------------------------------ shell
+  function badge(id) {
+    if (id === 'editing') return S.projects.filter((p) => p.edit_status === 'pending_review').length;
+    if (id === 'myedits') return S.projects.filter((p) => p.assigned_editor === uid() && ['not_started', 'adjustments'].includes(p.edit_status)).length;
+    return 0;
+  }
   function renderNav() {
-    const reviews = (state.data && state.data.reviews || []).length;
-    const html = views().map((v) => `<button data-view="${v.key}" class="${state.view === v.key ? 'active' : ''}">${svg(v.icon)}<span>${v.label}</span>${v.key === 'projects' && reviews ? `<span class="dot">${reviews}</span>` : ''}</button>`).join('');
-    $('#nav').innerHTML = html;
-    // The phone bar fits 5 buttons: with more views, the last button becomes "More".
-    const all = views();
-    const shown = all.length <= 5 ? all : all.slice(0, 4);
-    const extra = all.length <= 5 ? [] : all.slice(4);
-    const moreActive = extra.some((v) => v.key === state.view);
-    $('#bottomnav').innerHTML = shown.map((v) => `<button data-view="${v.key}" class="${state.view === v.key ? 'active' : ''}">${svg(v.icon)}<span>${v.label}</span>${v.key === 'projects' && reviews ? `<span class="dot">${reviews}</span>` : ''}</button>`).join('')
-      + (extra.length ? `<button id="nav-more" class="${moreActive ? 'active' : ''}">${svg(moreActive ? extra.find((v) => v.key === state.view).icon : 'menu')}<span>${moreActive ? extra.find((v) => v.key === state.view).label : 'More'}</span></button>` : '');
-    const more = $('#nav-more');
-    if (more) more.onclick = () => {
-      const m = modal('More', `<div class="stage-list">${extra.map((v) => `<button data-more="${v.key}" class="${state.view === v.key ? 'current' : ''}">${svg(v.icon)}<span>${v.label}</span></button>`).join('')}</div>`, null, 'narrow');
-      m.el.querySelectorAll('[data-more]').forEach((b) => b.onclick = () => { m.close(); go(b.dataset.more); });
+    const views = visibleViews();
+    const btn = (v) => { const n = badge(v.id); return `<button data-view="${v.id}" class="${S.view === v.id ? 'active' : ''}">${svg(v.id)}<span>${esc(v.label)}</span>${n ? `<span class="dot">${n}</span>` : ''}</button>`; };
+    $('#nav').innerHTML = views.map(btn).join('');
+    const bottom = views.length > 5 ? views.slice(0, 4) : views;
+    $('#bottomnav').innerHTML = bottom.map(btn).join('') + (views.length > 5 ? `<button data-more="1" class="${bottom.some((v) => v.id === S.view) ? '' : 'active'}">${svg('more')}<span>More</span></button>` : '');
+    $$('[data-view]').forEach((b) => { b.onclick = () => go(b.dataset.view); });
+    const more = $('[data-more]'); if (more) more.onclick = () => {
+      const rest = views.slice(4);
+      const m = modal({ title: 'More', narrow: true, body: `<div class="stage-list">${rest.map((v) => `<button data-go="${v.id}">${svg(v.id)} ${esc(v.label)}</button>`).join('')}</div>` });
+      $$('[data-go]', m.root).forEach((b) => { b.onclick = () => { m.close(); go(b.dataset.go); }; });
     };
   }
+  function go(view) { S.view = view; localStorage.setItem('gg.view', view); renderNav(); render(); window.scrollTo(0, 0); }
 
-  function go(view) { state.view = view; renderNav(); render(); window.scrollTo(0, 0); }
-
-  document.addEventListener('click', (e) => {
-    const nav = e.target.closest('[data-view]');
-    if (nav) go(nav.dataset.view);
-  });
-
-  function renderSync() {
-    const el = $('#sync');
-    if (!el) return;
-    const working = state.loading || state.pending > 0;
-    el.classList.toggle('busy', working);
-    el.textContent = working ? (state.pending ? 'Saving…' : 'Syncing…') : (state.data ? 'Synced ' + state.data.syncedAt : '');
+  function topbar(title, right) { return `<div class="topbar"><h1>${esc(title)}</h1>${right || ''}</div>`; }
+  function chanBar(withAll) {
+    const list = (withAll === false ? [] : [{ id: 'all', name: 'All', color: null }]).concat(S.channels);
+    if (S.channels.length < 2 && withAll !== false) return '';
+    return `<div class="chan-bar" role="group" aria-label="Channel">${list.map((c) => `<button class="pill ${S.channel === c.id ? 'active' : ''}" data-chan="${esc(c.id)}">${c.color ? `<span class="sw" style="background:${esc(c.color)}"></span>` : ''}${esc(c.name)}</button>`).join('')}</div>`;
   }
-
-  function topbar(title, extra) {
-    return `<div class="topbar"><h1>${esc(title)}</h1><span class="sync" id="sync"></span>
-      ${extra || ''}
-      <button class="btn icon" id="refresh-btn" title="Refresh">${svg('refresh')}</button></div>
-      ${state.lastError && state.data ? `<div class="offline-bar">Showing your last synced data. ${esc(state.lastError)}</div>` : ''}`;
+  function bindChanBar(root) {
+    $$('[data-chan]', root).forEach((b) => { b.onclick = () => { S.channel = b.dataset.chan; localStorage.setItem('gg.ch.' + S.ws.id, S.channel); render(); }; });
   }
 
   function render() {
     const main = $('#main');
-    if (!state.data) { main.innerHTML = topbar(viewLabel()) + '<div class="loading"><div class="spinner"></div>Loading GlitchGrid…</div>'; bindTop(); renderSync(); return; }
-    const fn = { projects: renderProjects, ideas: renderIdeas, scheduler: renderScheduler, payments: renderPayments, archive: renderArchive, finoggin: renderFinoggin, users: renderUsers }[state.view];
-    main.innerHTML = fn ? fn() : '';
-    bindTop();
-    renderSync();
-    if (state.view === 'users') loadUsers();
-    if (state.view === 'finoggin') loadFinoggin();
-  }
-  function viewLabel() { const v = views().find((x) => x.key === state.view); return v ? v.label : 'GlitchGrid'; }
-  function bindTop() {
-    const r = $('#refresh-btn'); if (r) r.onclick = () => (state.view === 'finoggin' ? finSync(false) : load());
-    document.querySelectorAll('.mobile-only').forEach((el) => { el.style.display = window.innerWidth <= 820 ? '' : 'none'; });
-    bindView();
+    if (!S.view) { main.innerHTML = topbar(S.ws.name) + '<div class="empty">There is nothing here for your role yet.</div>'; return; }
+    const fn = { ideation: viewIdeation, pipeline: viewPipeline, editing: viewEditing, myedits: viewMyEdits, schedule: viewSchedule, payments: viewPayments, archive: viewArchive, finoggin: viewFinoggin, settings: viewSettings }[S.view];
+    try { Promise.resolve(fn(main)).catch(fail); } catch (e) { fail(e); }
   }
 
-  // ------------------------------------------------------------------ PROJECTS
-  function reviewParents() { const s = new Set(); (state.data.reviews || []).forEach((r) => s.add(r.parentId)); return s; }
-
-  function renderProjects() {
-    const projects = state.data.projects || [];
-    const rp = reviewParents();
-    const counts = {};
-    SUMMARY.forEach(([k, , st]) => { counts[k] = k === 'total' ? projects.length : k === 'review' ? (state.data.reviews || []).length : projects.filter((p) => st.includes(p.stage)).length; });
-    const f = state.filter;
-    const search = f.search.toLowerCase();
-    const cardStages = f.card && f.card !== 'review' ? SUMMARY.find((x) => x[0] === f.card)[2] : null;
-    const list = projects.filter((p) => {
-      if (search && !(String(p.id).toLowerCase().includes(search) || String(p.title).toLowerCase().includes(search))) return false;
-      if (f.stage && p.stage !== f.stage) return false;
-      if (cardStages && !cardStages.includes(p.stage)) return false;
-      if (f.card === 'review' && !rp.has(p.id)) return false;
-      return true;
-    }).sort((a, b) => (rp.has(b.id) ? 1 : 0) - (rp.has(a.id) ? 1 : 0));
-
-    const cards = SUMMARY.map(([k, label]) => `<button class="card ${f.card === k ? 'active' : ''} ${k === 'review' && counts[k] ? 'attn' : ''}" data-card="${k}">
-      <div class="k">${label}</div><div class="v">${counts[k]}</div></button>`).join('');
-    const stageOpts = ['<option value="">All stages</option>'].concat((state.me.stages || []).map((s) => `<option ${f.stage === s ? 'selected' : ''}>${esc(s)}</option>`)).join('');
-    const items = list.map((p) => `<div class="item ${rp.has(p.id) ? 'review' : ''}" data-project="${esc(p.id)}">
-        <div class="main"><div class="title">${esc(p.title)}</div>
-        <div class="sub"><span class="pid">${p.draft ? 'NOT ASSIGNED' : esc(p.id)}</span>${stageBadge(p.stage)}
-          ${rp.has(p.id) ? '<span class="tag-review">REVIEW</span>' : ''}
-          ${p.contentType === 'Short' ? '<span class="badge plain" style="--c:#F28E80">Short</span>' : ''}
-          ${p.channel && p.channel !== (state.me.channels[0] || {}).name ? `<span class="faint">${esc(p.channel)}</span>` : ''}
-          ${p.recordDate ? `<span class="faint">Rec ${esc(nice(p.recordDate))}</span>` : ''}</div></div>
-      </div>`).join('');
-    const standalone = window.matchMedia('(display-mode: standalone)').matches || document.referrer.startsWith('android-app://');
-    let dismissed = false; try { dismissed = localStorage.getItem('gg_apk_dismissed') === '1'; } catch (e) { /* ignore */ }
-    const apkBanner = CFG.APK_URL && /Android/i.test(navigator.userAgent) && !standalone && !dismissed
-      ? `<div class="panel" style="display:flex;gap:10px;align-items:center;padding:12px 14px"><span class="grow small">Get GlitchGrid as an app on this phone.</span>
-         <a class="btn small primary" href="${esc(CFG.APK_URL)}">Download app</a><button class="btn small ghost" id="apk-dismiss">Not now</button></div>` : '';
-    return apkBanner + topbar('Projects', can('projects_edit') ? `<button class="btn primary" id="new-project">${svg('plus')}<span>New</span></button>` : '') +
-      `<div class="cards">${cards}</div>
-      <div class="toolbar"><input type="search" id="p-search" placeholder="Search ID or title" value="${esc(f.search)}"><select id="p-stage">${stageOpts}</select></div>
-      <div class="small faint" style="margin-bottom:8px">${list.length} project${list.length === 1 ? '' : 's'}</div>
-      <div class="list">${items || '<div class="empty">No projects match.</div>'}</div>`;
-  }
-
-  function bindView() {
-    const v = state.view;
-    if (v === 'projects') {
-      document.querySelectorAll('[data-card]').forEach((el) => el.onclick = () => {
-        const k = el.dataset.card; state.filter.card = (k === 'total' || state.filter.card === k) ? null : k; if (state.filter.card) state.filter.stage = ''; render();
-      });
-      const s = $('#p-search'); if (s) s.oninput = () => { state.filter.search = s.value; const pos = s.selectionStart; render(); const n = $('#p-search'); n.focus(); n.setSelectionRange(pos, pos); };
-      const st = $('#p-stage'); if (st) st.onchange = () => { state.filter.stage = st.value; state.filter.card = null; render(); };
-      document.querySelectorAll('[data-project]').forEach((el) => el.onclick = () => showProject(findProject(el.dataset.project)));
-      const n = $('#new-project'); if (n) n.onclick = () => projectForm(null);
-      const ad = $('#apk-dismiss'); if (ad) ad.onclick = () => { try { localStorage.setItem('gg_apk_dismissed', '1'); } catch (e) { /* ignore */ } render(); };
-    }
-    if (v === 'ideas') bindIdeas();
-    if (v === 'scheduler') bindScheduler();
-    if (v === 'payments') bindPayments();
-    if (v === 'archive') bindArchive();
-    if (v === 'users') bindUsers();
-    if (v === 'finoggin') bindFinoggin();
-  }
-
-  function findProject(id) { return (state.data.projects || []).find((p) => p.id === id); }
-
-  function showProject(p) {
-    if (!p) return;
-    const rp = reviewParents();
-    const pending = (state.data.reviews || []).filter((r) => r.parentId === p.id).map((r) => r.id);
-    const editing = (p.editing || []).map((it) => {
-      const isPending = pending.includes(it.id);
-      return `<div class="edit-item ${isPending ? 'pending' : ''}">
-        <div class="head"><span class="pid">${esc(it.id)}</span><span class="small muted">${esc(it.type || '')}</span>${statusBadge(it.status)}</div>
-        ${it.notes ? `<div class="notes"><b>Notes:</b> ${esc(it.notes)}</div>` : ''}
-        ${it.editorNotes ? `<div class="notes"><b>Editor:</b> ${esc(it.editorNotes)}</div>` : ''}
-        ${isPending && can('reviews') ? `<div class="acts"><button class="btn small primary" data-approve="${esc(it.id)}">${svg('check')}Approve</button>
-          <button class="btn small" data-adjust="${esc(it.id)}">Request adjustments</button></div>` : ''}
-      </div>`;
-    }).join('');
-    const kv = (label, val) => val ? `<dt>${label}</dt><dd>${esc(val)}</dd>` : '';
-    const dev = [['Hook / Opening', p.hook], ['Setup / Start', p.setup], ['Middle', p.middle], ['Escalation / Stakes', p.escalation],
-      ['Ending / Payoff', p.ending], ['Mechanic / Rules', p.mechanicRules], ['Recording Notes', p.recordingNotes]].filter((x) => x[1]);
-    const body = `
-      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:14px">${stageBadge(p.stage)}${rp.has(p.id) ? '<span class="tag-review">NEEDS REVIEW</span>' : ''}
-        <span class="badge plain" style="--c:#9095A3">${esc(p.channel)} · ${esc(p.contentType)}</span></div>
-      <dl class="kv">${kv('Description', p.description)}${kv('Goal', p.goal)}${kv('Record date', nice(p.recordDate))}${kv('Completion date', nice(p.completionDate))}
-        ${p.contentType === 'Video' ? kv('Shorts', p.shorts) : ''}${kv('Notes', p.notes)}${kv('Notes for editor', p.editorNotes)}</dl>
-      ${dev.length ? `<div class="section-label">Video development</div><dl class="kv">${dev.map((d) => kv(d[0], d[1])).join('')}</dl>` : ''}
-      ${editing ? `<div class="section-label">Editing progress</div>${editing}` : ''}
-      <div class="actions">
-        ${can('projects_edit') ? `<button class="btn primary" id="pd-edit">Edit project</button><button class="btn" id="pd-stage">Change stage</button>` : ''}
-        ${!p.draft ? `<button class="btn" id="pd-folder">${svg('folder')}Folder</button><button class="btn" id="pd-qc">QC folder</button>` : ''}
-        ${can('projects_delete') ? `<button class="btn danger" id="pd-delete">Delete</button>` : ''}
-      </div>`;
-    const m = modal(`<span class="pid" style="font-size:14px">${p.draft ? 'NOT ASSIGNED' : esc(p.id)}</span>&nbsp; ${esc(p.title)}`, body, null, 'wide');
-    m.el.querySelectorAll('[data-approve]').forEach((b) => b.onclick = async () => {
-      if (!(await confirmBox('Approve ' + b.dataset.approve + '?', 'Marks it Complete in Editing Progress.', 'Approve'))) return;
-      m.close(); await act('Approving…', 'review.approve', { projectId: p.id, itemId: b.dataset.approve }, { success: 'Approved' });
-    });
-    m.el.querySelectorAll('[data-adjust]').forEach((b) => b.onclick = async () => {
-      const text = await promptBox('Request adjustments for ' + b.dataset.adjust, 'What needs changing? This goes into the Notes column for the editor.', '', 'Send to editor', true);
-      if (!text) return;
-      m.close(); await act('Sending adjustments…', 'review.adjust', { projectId: p.id, itemId: b.dataset.adjust, text }, { success: 'Adjustments sent' });
-    });
-    const on = (id, fn) => { const el = m.el.querySelector(id); if (el) el.onclick = fn; };
-    on('#pd-edit', () => { m.close(); projectForm(p); });
-    on('#pd-stage', () => { m.close(); stagePicker(p); });
-    on('#pd-folder', () => openFolder(p, 'url'));
-    on('#pd-qc', () => openFolder(p, 'qcUrl'));
-    on('#pd-delete', async () => {
-      const ok = p.draft
-        ? await confirmBox('Delete this planning project?', 'Removes "' + p.title + '" from Planning Projects.', 'Delete', true)
-        : await typedConfirm('Delete ' + p.id + '?', 'Removes it from the Content Tracker and Editing Progress, and moves its Drive folder to Trash (recoverable in Drive).', p.id);
-      if (!ok) return;
-      m.close(); await act('Deleting…', 'project.delete', { id: p.id }, { success: 'Deleted' });
-    });
-  }
-
-  async function openFolder(p, key) {
-    // Open the window first (phones block pop-ups opened after a wait), then point it at the folder.
-    const win = window.open('about:blank', '_blank');
-    try {
-      const r = await api('project.folder', { id: p.id });
-      if (!r[key]) { if (win) win.close(); toast(key === 'qcUrl' ? 'No QC folder found for ' + p.id : 'No Drive folder found for ' + p.id, 'warning'); return; }
-      if (win) win.location.href = r[key]; else location.href = r[key];
-    } catch (e) { if (win) win.close(); toast(e.message, 'error'); }
-  }
-
-  function stagePicker(p) {
-    const stages = state.me.stages || [];
-    const body = `<div class="stage-list">${stages.map((s) => `<button data-stage="${esc(s)}" class="${s === p.stage ? 'current' : ''}">${stageBadge(s)}</button>`).join('')}</div>`;
-    const m = modal('Change stage · ' + (p.draft ? p.title : p.id), body, null, 'narrow');
-    m.el.querySelectorAll('[data-stage]').forEach((b) => b.onclick = async () => {
-      const stage = b.dataset.stage;
-      if (stage === p.stage) { m.close(); return; }
-      if (p.draft && stage !== 'Ready to Record') { toast('An unassigned project has to go to Ready to Record first.', 'warning'); return; }
-      if (p.draft && !(await confirmBox('Commit project for recording?', 'This assigns the next permanent project ID and creates its Google Drive folders.', 'Continue'))) return;
-      m.close();
-      await act('Updating stage…', 'project.setStage', { id: p.id, stage }, { success: 'Stage updated' });
-    });
-  }
-
-  function projectForm(p, fromIdea) {
-    const isNew = !p;
-    const channels = state.me.channels || [];
-    const src = p || fromIdea || {};
-    let initialEditorNotes = '';
-    if (p) {
-      const main = (p.editing || []).find((x) => x.id === p.id);
-      initialEditorNotes = main ? (main.notes || '') : (p.editorNotes || '');
-    }
-    const v = (k) => esc(src[k] || '');
-    const dateVal = (k) => iso(parseDate(src[k] || ''));
-    const stage = (p && p.stage) || 'Planning';
-    const chOpts = channels.map((c) => `<option ${(src.channel || channels[0].name) === c.name ? 'selected' : ''} ${c.prefix ? '' : 'disabled'}>${esc(c.name)}</option>`).join('');
-    const ta = (k, label, rows) => `<label class="field"><span>${label}</span><textarea name="${k}" rows="${rows || 3}">${v(k)}</textarea></label>`;
-    const body = `<form id="pform" autocomplete="off">
-      <div class="row2"><label class="field"><span>ID</span><input type="text" value="${p && !p.draft ? esc(p.id) : 'Not Assigned'}" disabled></label>
-        <label class="field"><span>Stage *</span><select name="stage">${(state.me.stages || []).map((s) => `<option ${s === stage ? 'selected' : ''}>${esc(s)}</option>`).join('')}</select></label></div>
-      <div class="row2"><label class="field"><span>Channel *</span><select name="channel">${chOpts}</select></label>
-        <label class="field"><span>Content type *</span><select name="contentType"><option ${src.contentType !== 'Short' ? 'selected' : ''}>Video</option><option ${src.contentType === 'Short' ? 'selected' : ''}>Short</option></select></label></div>
-      <label class="field"><span>Working title *</span><input type="text" name="title" value="${v('title')}" required></label>
-      ${ta('description', 'Description')}${ta('goal', 'Goal', 2)}
-      <div class="row2"><label class="field"><span>Record date</span><input type="date" name="recordDate" value="${dateVal('recordDate')}"></label>
-        <label class="field"><span>Completion date</span><input type="date" name="completionDate" value="${dateVal('completionDate')}"></label></div>
-      <label class="field" id="shorts-field"><span>Shorts</span><input type="number" min="0" max="20" name="shorts" value="${v('shorts')}" placeholder="Optional, e.g. 2"></label>
-      ${ta('notes', 'Notes')}
-      <label class="field"><span>Notes for editor</span><textarea name="editorNotes" rows="3">${esc(initialEditorNotes)}</textarea></label>
-      <div class="section-label">Video development</div>
-      ${ta('hook', 'Hook / Opening', 2)}${ta('setup', 'Setup / Start', 2)}${ta('middle', 'Middle', 2)}${ta('escalation', 'Escalation / Stakes', 2)}
-      ${ta('ending', 'Ending / Payoff', 2)}${ta('mechanicRules', 'Mechanic / Rules', 2)}${ta('recordingNotes', 'Recording Notes', 2)}
-    </form>`;
-    const title = isNew ? (fromIdea ? 'Develop idea into project' : 'New project') : 'Edit ' + (p.draft ? p.title : p.id);
-    const m = modal(esc(title), body, `<button class="btn" data-close>Cancel</button><button class="btn primary" id="pf-save">${isNew ? 'Create project' : 'Save changes'}</button>`, 'wide');
-    const form = m.el.querySelector('#pform');
-    const ct = form.elements.contentType;
-    const syncShorts = () => { const isVid = ct.value === 'Video'; $('#shorts-field', m.el).style.display = isVid ? '' : 'none'; };
-    ct.onchange = syncShorts; syncShorts();
-    m.el.querySelector('#pf-save').onclick = async () => {
-      const fd = new FormData(form);
-      const get = (k) => String(fd.get(k) || '').trim();
-      if (!get('title')) { toast('Please enter a working title.', 'warning'); form.elements.title.focus(); return; }
-      const toUk = (k) => { const d = parseDate(get(k)); return d ? uk(d) : ''; };
-      const project = Object.assign({}, p || {}, {
-        title: get('title'), stage: get('stage'), channel: get('channel'), contentType: get('contentType'),
-        description: get('description'), goal: get('goal'), recordDate: toUk('recordDate'), completionDate: toUk('completionDate'),
-        shorts: get('contentType') === 'Short' ? '' : get('shorts'), notes: get('notes'), editorNotes: get('editorNotes'),
-        editorNotesChanged: get('editorNotes') !== initialEditorNotes.trim(),
-        hook: get('hook'), setup: get('setup'), middle: get('middle'), escalation: get('escalation'), ending: get('ending'),
-        mechanicRules: get('mechanicRules'), recordingNotes: get('recordingNotes'),
-      });
-      delete project.editing; delete project.needsReview;
-      if (isNew) project.id = '';
-      if (p && p.draft && project.stage !== 'Planning' && project.stage !== 'Ready to Record') {
-        toast('An unassigned project has to go to Ready to Record first.', 'warning'); return;
-      }
-      if (((p && p.draft) || isNew) && project.stage !== 'Planning') {
-        if (!(await confirmBox('Assign a permanent ID?', 'Saving at "' + project.stage + '" assigns the next project ID and creates its Google Drive folders.', 'Continue'))) return;
-      }
-      m.close();
-      try {
-        if (fromIdea) await act('Developing idea into project…', 'idea.develop', { project, idea: fromIdea }, { success: 'Project created' });
-        else await act(isNew ? 'Creating project…' : 'Saving project…', 'project.save', { project }, { success: isNew ? 'Project created' : 'Saved' });
-        if (fromIdea) go('projects');
-      } catch (e) { /* toast already shown */ }
-    };
-  }
-
-  // ------------------------------------------------------------------ IDEAS
-  function renderIdeas() {
-    const ideas = state.data.ideas;
-    if (state.data.errors && state.data.errors.ideas) return topbar('Video Ideas') + `<div class="empty">Video Ideas couldn't load: ${esc(state.data.errors.ideas)}</div>`;
-    const cards = (ideas || []).map((x, i) => `<div class="idea" data-idea="${i}">
-      <div class="title">${esc(x.title)}</div>
-      ${x.description ? `<div class="desc">${esc(x.description)}</div>` : ''}
-      <div class="foot"><span class="badge plain" style="--c:#9095A3">${esc(x.channel)} · ${esc(x.contentType)}</span><span class="grow"></span><span class="small faint">${esc(nice(x.createdDate))}</span></div>
-      ${can('ideas_edit') && can('projects_edit') ? `<button class="btn small" data-develop="${i}">Develop into project</button>` : ''}
-    </div>`).join('');
-    return topbar('Video Ideas', can('ideas_edit') ? `<button class="btn primary" id="new-idea">${svg('plus')}<span>New</span></button>` : '') +
-      `<div class="ideas">${cards || '<div class="empty" style="grid-column:1/-1">No video ideas yet.</div>'}</div>`;
-  }
-
-  function bindIdeas() {
-    const ideas = state.data.ideas || [];
-    const n = $('#new-idea'); if (n) n.onclick = () => ideaForm(null);
-    document.querySelectorAll('[data-develop]').forEach((b) => b.onclick = (e) => { e.stopPropagation(); projectForm(null, ideas[+b.dataset.develop]); });
-    document.querySelectorAll('[data-idea]').forEach((el) => el.onclick = () => showIdea(ideas[+el.dataset.idea]));
-  }
-
-  function showIdea(x) {
-    const kv = (label, val) => val ? `<dt>${label}</dt><dd>${esc(val)}</dd>` : '';
-    const body = `<dl class="kv">${kv('Channel', x.channel)}${kv('Type', x.contentType)}${kv('Description', x.description)}${kv('Goal', x.goal)}${kv('Shorts', x.shorts)}${kv('Notes', x.notes)}
-      ${kv('Hook / Opening', x.hook)}${kv('Setup / Start', x.setup)}${kv('Middle', x.middle)}${kv('Escalation / Stakes', x.escalation)}${kv('Ending / Payoff', x.ending)}
-      ${kv('Mechanic / Rules', x.mechanicRules)}${kv('Recording Notes', x.recordingNotes)}${kv('Created', nice(x.createdDate))}</dl>`;
-    const foot = can('ideas_edit') ? `<button class="btn danger" id="i-del">Delete</button><span class="grow"></span><button class="btn" id="i-edit">Edit</button>
-      ${can('projects_edit') ? '<button class="btn primary" id="i-dev">Develop into project</button>' : ''}` : '';
-    const m = modal(esc(x.title), body, foot, 'wide');
-    const on = (id, fn) => { const el = m.el.querySelector(id); if (el) el.onclick = fn; };
-    on('#i-edit', () => { m.close(); ideaForm(x); });
-    on('#i-dev', () => { m.close(); projectForm(null, x); });
-    on('#i-del', async () => {
-      if (!(await confirmBox('Delete this idea?', '"' + x.title + '" will be removed from Video Ideas.', 'Delete', true))) return;
-      m.close(); await act('Deleting idea…', 'idea.delete', { idea: x }, { success: 'Idea deleted' });
-    });
-  }
-
-  function ideaForm(x) {
-    const src = x || {};
-    const channels = state.me.channels || [];
-    const v = (k) => esc(src[k] || '');
-    const ta = (k, label, rows) => `<label class="field"><span>${label}</span><textarea name="${k}" rows="${rows || 2}">${v(k)}</textarea></label>`;
-    const body = `<form id="iform" autocomplete="off">
-      <label class="field"><span>Working title *</span><input type="text" name="title" value="${v('title')}"></label>
-      <div class="row2"><label class="field"><span>Channel</span><select name="channel">${channels.map((c) => `<option ${(src.channel || channels[0].name) === c.name ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select></label>
-      <label class="field"><span>Content type</span><select name="contentType"><option ${src.contentType !== 'Short' ? 'selected' : ''}>Video</option><option ${src.contentType === 'Short' ? 'selected' : ''}>Short</option></select></label></div>
-      ${ta('description', 'Description', 3)}${ta('goal', 'Goal')}
-      <label class="field"><span>Shorts</span><input type="number" min="0" name="shorts" value="${v('shorts')}"></label>
-      ${ta('notes', 'Notes')}
-      <div class="section-label">Video development</div>
-      ${ta('hook', 'Hook / Opening')}${ta('setup', 'Setup / Start')}${ta('middle', 'Middle')}${ta('escalation', 'Escalation / Stakes')}${ta('ending', 'Ending / Payoff')}${ta('mechanicRules', 'Mechanic / Rules')}${ta('recordingNotes', 'Recording Notes')}
-    </form>`;
-    const m = modal(x ? 'Edit idea' : 'New idea', body, `<button class="btn" data-close>Cancel</button><button class="btn primary" id="if-save">Save</button>`, 'wide');
-    m.el.querySelector('#if-save').onclick = async () => {
-      const fd = new FormData(m.el.querySelector('#iform'));
-      const idea = Object.assign({}, src);
-      ['title', 'channel', 'contentType', 'description', 'goal', 'shorts', 'notes', 'hook', 'setup', 'middle', 'escalation', 'ending', 'mechanicRules', 'recordingNotes']
-        .forEach((k) => { idea[k] = String(fd.get(k) || '').trim(); });
-      if (!idea.title) { toast('Give the idea a working title.', 'warning'); return; }
-      m.close();
-      await act('Saving idea…', 'idea.save', { idea }, { success: 'Idea saved' }).catch(() => {});
-    };
-  }
-
-  // ------------------------------------------------------------------ SCHEDULER
-  function itemState(x) {
-    const uploaded = String(x.status || '').toLowerCase() === 'uploaded';
-    const d = parseDate(x.uploadDate);
-    if (uploaded && d && iso(d) <= todayIso()) return ['Live', '#6FD3A0'];
-    if (uploaded) return ['Scheduled', '#9D90FF'];
-    return ['Waiting to upload', '#F0B25E'];
-  }
-
-  function scheduleGroups() {
-    const items = state.data.schedule || [];
-    const groups = {};
-    items.forEach((x) => { (groups[parentOf(x.uid)] = groups[parentOf(x.uid)] || []).push(x); });
-    const now = new Date();
-    const live = {}; (state.data.projects || []).forEach((p) => { live[p.id] = p; });
-    return Object.keys(groups).sort().map((pid) => {
-      const g = groups[pid].sort((a, b) => a.uid.localeCompare(b.uid, undefined, { numeric: true }));
-      const main = g.find((x) => x.uid === pid) || g[0];
-      const allUploaded = g.every((x) => String(x.status || '').toLowerCase() === 'uploaded');
-      const thisMonth = g.some((x) => { const d = parseDate(x.uploadDate); return d && d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth(); });
-      return { pid, items: g, main, allUploaded, hidden: allUploaded && !thisMonth, title: live[pid] ? live[pid].title : main.title };
-    });
-  }
-
-  function renderScheduler() {
-    if (state.data.errors && state.data.errors.schedule) return topbar('Scheduler') + `<div class="empty">The schedule couldn't load: ${esc(state.data.errors.schedule)}</div>`;
-    const seg = `<div class="seg"><button data-sv="list" class="${state.schedView === 'list' ? 'active' : ''}">List</button><button data-sv="cal" class="${state.schedView === 'cal' ? 'active' : ''}">Calendar</button></div>`;
-    return topbar('Scheduler', seg) + (state.schedView === 'cal' ? renderCalendar() : renderSchedList());
-  }
-
-  function renderSchedList() {
-    const groups = scheduleGroups().filter((g) => !g.hidden);
-    const waiting = groups.filter((g) => !g.allUploaded).length;
-    const editable = can('scheduler_edit');
-    const row = (x, isMain) => {
-      const [label, colour] = itemState(x);
-      const isShort = x.type === 'Short' || x.uid.indexOf('-S') >= 0;
-      const thumbs = (isShort ? ['—', 'Not Started', 'In Progress', 'Completed'] : ['Not Started', 'In Progress', 'Completed']);
-      const name = isMain ? (x.type || 'Video') : (x.title.split('—').pop().trim() || x.uid);
-      return `<div class="sched-row">
-        <div class="name"><div style="font-weight:600">${esc(name)} <span class="pid">${esc(x.uid)}</span></div><span class="badge" style="--c:${colour}">${label}</span></div>
-        <input type="date" data-sdate="${esc(x.uid)}" value="${iso(parseDate(x.uploadDate))}" ${editable ? '' : 'disabled'}>
-        <select data-sthumb="${esc(x.uid)}" ${editable ? '' : 'disabled'}>${thumbs.map((t) => `<option ${(x.thumbnail || (isShort ? '—' : 'Not Started')) === t ? 'selected' : ''}>${t}</option>`).join('')}</select>
-        <label class="check"><input type="checkbox" data-sup="${esc(x.uid)}" ${String(x.status).toLowerCase() === 'uploaded' ? 'checked' : ''} ${editable ? '' : 'disabled'}>Uploaded</label>
-      </div>`;
-    };
-    const html = groups.map((g) => `<div class="sched-group">
-        <div class="sched-head"><span class="pid">${esc(g.pid)}</span><div class="title">${esc(g.title)}</div>${g.allUploaded ? '<span class="badge" style="--c:#6FD3A0">Scheduled / live</span>' : '<span class="badge" style="--c:#F0B25E">Waiting for upload</span>'}</div>
-        ${row(g.main, true)}${g.items.filter((x) => x !== g.main).map((x) => row(x, false)).join('')}
-      </div>`).join('');
-    return `<div class="small faint" style="margin-bottom:10px">${waiting} waiting for upload · date, thumbnail and uploaded save automatically</div>${html || '<div class="empty">Nothing in the upload schedule. Projects appear here when they reach Ready to Upload.</div>'}`;
-  }
-
-  function renderCalendar() {
-    const now = new Date();
-    if (!state.calMonth) state.calMonth = new Date(now.getFullYear(), now.getMonth(), 1);
-    const cm = state.calMonth;
-    const first = new Date(cm.getFullYear(), cm.getMonth(), 1);
-    const startOffset = (first.getDay() + 6) % 7; // Monday first
-    const start = new Date(first); start.setDate(1 - startOffset);
-    const byDay = {};
-    (state.data.schedule || []).forEach((x) => { const d = parseDate(x.uploadDate); if (d) (byDay[iso(d)] = byDay[iso(d)] || []).push(x); });
-    let cells = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map((d) => `<div class="dow">${d}</div>`).join('');
-    for (let i = 0; i < 42; i++) {
-      const d = new Date(start); d.setDate(start.getDate() + i);
-      const key = iso(d);
-      const evs = (byDay[key] || []).map((x) => `<div class="ev" style="--c:${itemState(x)[1]}" data-ev="${esc(x.uid)}" title="${esc(x.title)}">${esc(x.title)}</div>`).join('');
-      cells += `<div class="day ${d.getMonth() !== cm.getMonth() ? 'other' : ''} ${key === todayIso() ? 'today' : ''}"><div class="n">${d.getDate()}</div>${evs}</div>`;
-      if (i >= 34 && d.getMonth() !== cm.getMonth() && i % 7 === 6) break;
-    }
-    const canBack = cm > new Date(now.getFullYear(), now.getMonth(), 1);
-    return `<div class="toolbar"><button class="btn icon" id="cal-prev" ${canBack ? '' : 'disabled'}>${svg('left')}</button>
-      <div style="font-weight:700;font-size:16px;min-width:150px;text-align:center">${MONTHS_LONG[cm.getMonth()]} ${cm.getFullYear()}</div>
-      <button class="btn icon" id="cal-next">${svg('right')}</button>
-      <span class="small faint"><span class="badge" style="--c:#F0B25E">Waiting</span> <span class="badge" style="--c:#9D90FF">Scheduled</span> <span class="badge" style="--c:#6FD3A0">Live</span></span></div>
-      <div class="cal">${cells}</div>`;
-  }
-
-  function bindScheduler() {
-    document.querySelectorAll('[data-sv]').forEach((b) => b.onclick = () => { state.schedView = b.dataset.sv; render(); });
-    const prev = $('#cal-prev'), next = $('#cal-next');
-    if (prev) prev.onclick = () => { state.calMonth = new Date(state.calMonth.getFullYear(), state.calMonth.getMonth() - 1, 1); render(); };
-    if (next) next.onclick = () => { state.calMonth = new Date(state.calMonth.getFullYear(), state.calMonth.getMonth() + 1, 1); render(); };
-    document.querySelectorAll('[data-ev]').forEach((el) => el.onclick = () => showScheduleItem(el.dataset.ev));
-    const item = (uid) => (state.data.schedule || []).find((x) => x.uid === uid);
-    document.querySelectorAll('[data-sup]').forEach((cb) => cb.onchange = async () => {
-      const x = item(cb.dataset.sup); x.status = cb.checked ? 'Uploaded' : 'Awaiting Upload';
-      try {
-        const r = await act('', 'schedule.uploaded', { uid: x.uid, uploaded: cb.checked }, { quiet: true, refresh: false });
-        const p = findProject(r.parentId); if (p && r.stage) p.stage = r.stage;
-        render();
-      } catch (e) { /* reloaded */ }
-    });
-    document.querySelectorAll('[data-sdate]').forEach((inp) => inp.onchange = async () => {
-      const x = item(inp.dataset.sdate); x.uploadDate = inp.value;
-      await act('', 'schedule.update', { uid: x.uid, uploadDate: inp.value }, { quiet: true, refresh: false }).catch(() => {});
-    });
-    document.querySelectorAll('[data-sthumb]').forEach((sel) => sel.onchange = async () => {
-      const x = item(sel.dataset.sthumb); x.thumbnail = sel.value;
-      await act('', 'schedule.update', { uid: x.uid, thumbnail: sel.value }, { quiet: true, refresh: false }).catch(() => {});
-    });
-  }
-
-  function showScheduleItem(uid) {
-    const x = (state.data.schedule || []).find((i) => i.uid === uid);
-    if (!x) return;
-    const [label, colour] = itemState(x);
-    const body = `<dl class="kv"><dt>ID</dt><dd><span class="pid">${esc(x.uid)}</span></dd><dt>Type</dt><dd>${esc(x.type)}</dd><dt>Upload date</dt><dd>${esc(nice(x.uploadDate)) || '—'}</dd>
-      <dt>Status</dt><dd><span class="badge" style="--c:${colour}">${label}</span></dd><dt>Thumbnail</dt><dd>${esc(x.thumbnail || '—')}</dd>${x.notes ? `<dt>Notes</dt><dd>${esc(x.notes)}</dd>` : ''}</dl>`;
-    const p = findProject(parentOf(uid));
-    const m = modal(esc(x.title), body, p ? '<button class="btn" id="si-open">Open project</button>' : '', 'narrow');
-    const o = m.el.querySelector('#si-open'); if (o) o.onclick = () => { m.close(); go('projects'); showProject(p); };
-  }
-
-  // ------------------------------------------------------------------ PAYMENTS
-  function renderPayments() {
-    const pay = state.data.payments;
-    if (state.data.errors && state.data.errors.payments) return topbar('Payments') + `<div class="empty">Payments couldn't load: ${esc(state.data.errors.payments)}</div>`;
-    if (!pay) return topbar('Payments') + '<div class="empty">No payment data.</div>';
-    const editable = can('payments_edit');
-    const sheetTable = (s) => {
-      const rows = s.rows.map((r) => `<tr><td>${esc(r.title)}</td><td class="num">${esc(r.content)}</td><td class="num">${esc(r.extra)}</td><td class="num">${esc(r.due)}</td>
-        <td><label class="check"><input type="checkbox" data-ready="${r.row}" data-sheet="${esc(s.sheet)}" data-title="${esc(r.title)}" ${/^(yes|true|ready|✓)$/i.test(r.ready) ? 'checked' : ''} ${editable ? '' : 'disabled'}></label></td></tr>`).join('');
-      const readyCount = s.rows.filter((r) => /^(yes|true|ready|✓)$/i.test(r.ready)).length;
-      return `<div class="panel"><h3>${esc(s.sheet)} ${s.current ? '<span class="badge" style="--c:#BDB4FF">This month</span>' : '<span class="badge" style="--c:#F0B25E">Not finalised</span>'}
-        <span class="grow"></span><span>${money(s.total)}</span></h3>
-        ${s.rows.length ? `<div class="scroll-x"><table class="table"><thead><tr><th>Project</th><th class="num">Content</th><th class="num">Extra Shorts</th><th class="num">Due</th><th>Ready</th></tr></thead><tbody>${rows}</tbody></table></div>
-        <div class="small faint" style="margin-top:8px">${readyCount} of ${s.rows.length} ready · Finalising a month (payment record + PDF) is done in the desktop app.</div>` : '<div class="muted small">No projects completed in this month yet.</div>'}</div>`;
-    };
-    const sheets = pay.sheets.slice().sort((a, b) => (b.current ? 1 : 0) - (a.current ? 1 : 0));
-    const hist = (pay.history || []).map((h) => `<tr><td>${esc(h.period)}</td><td class="num">${esc(h.projects)}</td><td class="num">${esc(h.total)}</td><td>${esc(h.paid)}</td><td>${esc(h.date)}</td><td class="small muted">${esc(h.reference)}</td></tr>`).join('');
-    return topbar('Payments') + `<div class="small faint" style="margin-bottom:12px">Rates: Video + first Short ${money(pay.rates.videoPlusShort)} · extra Short ${money(pay.rates.extraShort)} · Short-only ${money(pay.rates.shortOnly)}</div>
-      ${sheets.map(sheetTable).join('') || '<div class="empty">No monthly payment tabs.</div>'}
-      <div class="panel"><h3>Payment history</h3>${hist ? `<div class="scroll-x"><table class="table"><thead><tr><th>Period</th><th class="num">Projects</th><th class="num">Total</th><th>Paid</th><th>Date</th><th>Reference</th></tr></thead><tbody>${hist}</tbody></table></div>` : '<div class="muted small">No payments recorded yet.</div>'}</div>`;
-  }
-
-  function bindPayments() {
-    document.querySelectorAll('[data-ready]').forEach((cb) => cb.onchange = async () => {
-      const s = state.data.payments.sheets.find((x) => x.sheet === cb.dataset.sheet);
-      const r = s && s.rows.find((x) => String(x.row) === cb.dataset.ready);
-      if (r) r.ready = cb.checked ? 'Yes' : '';
-      await act('', 'payments.ready', { sheet: cb.dataset.sheet, row: +cb.dataset.ready, title: cb.dataset.title, ready: cb.checked }, { quiet: true, refresh: false }).catch(() => {});
-      render();
-    });
-  }
-
-  // ------------------------------------------------------------------ ARCHIVE
-  function renderArchive() {
-    if (state.data.errors && state.data.errors.archive) return topbar('Archive') + `<div class="empty">The archive couldn't load: ${esc(state.data.errors.archive)}</div>`;
-    const rows = (state.data.archive || []).map((a) => `<div class="item" data-arch="${esc(a.id)}"><div class="main">
-      <div class="title">${esc(a.title)}</div>
-      <div class="sub"><span class="pid">${esc(a.id)}</span><span>${esc(a.channel)} · ${esc(a.type)}</span><span class="faint">Archived ${esc(nice(a.archiveDate))}</span>${a.paymentMonth ? `<span class="faint">Paid in ${esc(a.paymentMonth)}</span>` : ''}</div></div></div>`).join('');
-    return topbar('Archive') + `<div class="list">${rows || '<div class="empty">Nothing archived yet.</div>'}</div>`;
-  }
-
-  function bindArchive() {
-    document.querySelectorAll('[data-arch]').forEach((el) => el.onclick = () => {
-      const a = (state.data.archive || []).find((x) => x.id === el.dataset.arch);
-      const kv = (l, v) => v ? `<dt>${l}</dt><dd>${esc(v)}</dd>` : '';
-      const body = `<dl class="kv">${kv('Channel', a.channel)}${kv('Type', a.type)}${kv('Description', a.description)}${kv('Record date', nice(a.recordDate))}${kv('Completion date', nice(a.completionDate))}
-        ${kv('Shorts', a.shorts)}${kv('Main upload', nice(a.mainUpload))}${kv('Final upload', nice(a.finalUpload))}${kv('Archived', nice(a.archiveDate))}${kv('Payment month', a.paymentMonth)}
-        ${kv('Total due', a.amount ? money(a.amount) : '')}${kv('Drive files trashed', a.trashed)}${kv('Notes', a.notes)}</dl>`;
-      const foot = can('archive_edit') ? '<button class="btn danger" id="a-del">Delete record</button><span class="grow"></span><button class="btn primary" id="a-restore">Restore project</button>' : '';
-      const m = modal(`<span class="pid" style="font-size:14px">${esc(a.id)}</span>&nbsp; ${esc(a.title)}`, body, foot, 'wide');
-      const on = (id, fn) => { const b = m.el.querySelector(id); if (b) b.onclick = fn; };
-      on('#a-restore', async () => {
-        if (!(await confirmBox('Restore ' + a.id + '?', 'Puts it back in the Content Tracker and restores its Drive folder from Trash if it is still there.', 'Restore'))) return;
-        m.close(); await act('Restoring…', 'archive.restore', { id: a.id }, { success: 'Restored' }).catch(() => {});
-      });
-      on('#a-del', async () => {
-        if (!(await typedConfirm('Delete archive record?', 'Permanently removes the archive row for ' + a.id + '. This cannot be undone.', a.id))) return;
-        m.close(); await act('Deleting…', 'archive.delete', { id: a.id }, { success: 'Archive record deleted' }).catch(() => {});
-      });
-    });
-  }
-
-  // ------------------------------------------------------------------ FINOGGIN
-  const FIN_TIPS = {
-    'Confirmed': 'You confirmed this code.',
-    'Length match': "An export in this code's folder is exactly the same length as the upload.",
-    'Best guess': 'Suggested from timing (no export with a matching length yet). Please check it.',
-    'No match': "Nothing in your FNG folders fits this upload, so it's probably not yours.",
-  };
-  const FIN_COLOURS = { 'Confirmed': '#6FD3A0', 'Length match': '#72C6E8', 'Best guess': '#F0B25E', 'No match': '#F08A97', 'Manual': '#BDB4FF' };
-  const finState = { data: null, loading: false, syncing: false, month: null, filter: null, showRemoved: false, error: null };
-  const monthKeyOf = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}`;
-  const monthLabel = (k) => { const [y, m] = k.split('-').map(Number); return `${MONTHS_LONG[m - 1]} ${y}`; };
-  const shiftMonth = (k, step) => { const [y, m] = k.split('-').map(Number); const i = y * 12 + (m - 1) + step; return `${Math.floor(i / 12)}-${pad(i % 12 + 1)}`; };
-  const fmtLen = (sec) => { sec = Number(sec) || 0; if (!sec) return ''; const h = Math.floor(sec / 3600), m = Math.floor(sec % 3600 / 60), x = sec % 60; return h ? `${h}:${pad(m)}:${pad(x)}` : `${m}:${pad(x)}`; };
-
-  async function loadFinoggin(force) {
-    if (!finState.month) finState.month = monthKeyOf(new Date());
-    if (finState.loading || (finState.data && !force)) return;
-    finState.loading = true;
-    try {
-      if (!finState.data) { finState.data = await api('finoggin.get', { sync: false }); if (state.view === 'finoggin') render(); }
-      if (can('finoggin_edit')) await finSync(true);
-    } catch (e) { finState.error = e.message; if (state.view === 'finoggin') render(); }
-    finally { finState.loading = false; }
-  }
-
-  async function finSync(quiet) {
-    if (finState.syncing) return;
-    finState.syncing = true; state.pending++; renderSync(); if (state.view === 'finoggin') render();
-    try {
-      const d = await api('finoggin.get', { sync: true });
-      finState.data = d; finState.error = null;
-      if (d.syncError) toast('Sync problem: ' + d.syncError, 'warning', 7000);
-      else if (!quiet || (d.sync && d.sync.added)) {
-        const s = d.sync || {};
-        toast(s.added ? `${s.added} new upload${s.added === 1 ? '' : 's'} found` + (s.late ? ` (${s.late} after a paid month)` : '') : 'Up to date', 'success');
-      }
-    } catch (e) { toast(e.message, 'error'); }
-    finally { finState.syncing = false; state.pending--; renderSync(); if (state.view === 'finoggin') render(); }
-  }
-
-  async function finAct(message, action, args) {
-    const done = busy(message);
-    try { finState.data = await api(action, args); render(); return true; }
-    catch (e) { toast(e.message, 'error'); return false; }
-    finally { done(); }
-  }
-
-  function finTotals(month) {
-    const inMonth = finState.data.entries.filter((e) => e.month === month);
-    const counted = inMonth.filter((e) => e.status !== 'Removed');
-    return { videos: counted.filter((e) => e.type === 'Video').length, shorts: counted.filter((e) => e.type === 'Short').length,
-      amount: counted.reduce((s, e) => s + (Number(e.amount) || 0), 0), check: counted.filter((e) => e.needsCheck).length, removed: inMonth.length - counted.length };
-  }
-
-  function renderFinoggin() {
-    const d = finState.data;
-    const month = finState.month || monthKeyOf(new Date());
-    const editable = can('finoggin_edit');
-    const head = topbar('Finoggin', `${editable ? `<button class="btn" id="fin-sync" ${finState.syncing ? 'disabled' : ''}>${svg('sync')}<span>${finState.syncing ? 'Syncing…' : 'Sync'}</span></button>` : ''}
-      ${editable ? `<button class="btn primary" id="fin-add" ${d && d.months[month] && d.months[month].paid ? 'disabled' : ''}>${svg('plus')}<span>Add</span></button>` : ''}`);
-    if (!d) return head + (finState.error ? `<div class="empty">Finoggin couldn't load: ${esc(finState.error)}</div>` : '<div class="loading"><div class="spinner"></div>Loading Finoggin uploads…</div>');
-    const s = d.settings;
-    const t = finTotals(month);
-    const rec = d.months[month];
-    const paid = !!(rec && rec.paid);
-    const f = finState.filter;
-    const card = (key, label, value, sub, cls) => `<button class="card ${f === key ? 'active' : ''} ${cls || ''}" data-fcard="${key}"><div class="k">${label}</div><div class="v">${value}${sub ? `<span class="small faint" style="font-weight:600"> ${sub}</span>` : ''}</div></button>`;
-    let entries = d.entries.filter((e) => e.month === month && (finState.showRemoved || e.status !== 'Removed'));
-    if (f === 'Video' || f === 'Short') entries = entries.filter((e) => e.type === f);
-    if (f === 'check') entries = entries.filter((e) => e.needsCheck);
-    entries.sort((a, b) => (b.needsCheck - a.needsCheck) || (a.liveDate < b.liveDate ? -1 : a.liveDate > b.liveDate ? 1 : 0));
-    const rows = entries.map((e) => {
-      const status = e.codeStatus || (e.source === 'Manual' ? 'Manual' : '');
-      const removed = e.status === 'Removed';
-      return `<div class="item ${e.needsCheck ? 'review' : ''}" data-fin="${esc(e.key)}" style="${removed ? 'opacity:.5' : ''}">
-        <div class="main"><div class="title" style="${removed ? 'text-decoration:line-through' : ''}">${esc(e.title)}${e.notes ? ' <span class="faint" title="' + esc(e.notes) + '">ⓘ</span>' : ''}</div>
-        <div class="sub"><span class="faint">${esc(nice(e.liveDate))}</span>
-          <span class="badge plain" style="--c:${e.type === 'Short' ? '#F28E80' : '#B9ABFF'}">${e.type}</span>
-          <span class="pid">${esc(e.code || '—')}</span>
-          ${removed ? '<span class="badge" style="--c:#6B7080">Removed</span>' : status ? `<span class="badge" style="--c:${FIN_COLOURS[status] || '#9095A3'}" title="${esc(FIN_TIPS[status] || 'Added by hand.')}">${esc(status)}</span>` : ''}
-          ${e.seconds ? `<span class="faint">${fmtLen(e.seconds)}</span>` : ''}</div></div>
-        <div style="font-weight:700">${money(e.amount)}</div></div>`;
-    }).join('');
-    const diff = paid && Math.abs((rec.amount || 0) - t.amount) > 0.001 ? ` · ${money(rec.amount)} paid, now ${money(t.amount)}` : '';
-    return head + `
-      <div class="toolbar"><button class="btn icon" id="fin-prev">${svg('left')}</button>
-        <div style="font-weight:700;font-size:16px;min-width:150px;text-align:center">${monthLabel(month)}</div>
-        <button class="btn icon" id="fin-next">${svg('right')}</button>
-        ${month !== monthKeyOf(new Date()) ? '<button class="btn small ghost" id="fin-today">This month</button>' : ''}
-        <span class="grow"></span>
-        ${paid ? `<span class="badge" style="--c:#6FD3A0">PAID${rec.paidOn ? ' · ' + esc(nice(rec.paidOn)) : ''}${esc(diff)}</span>` : ''}
-        ${editable ? `<button class="btn small ${paid ? '' : 'primary'}" id="fin-paid">${paid ? 'Unmark paid' : 'Mark month paid'}</button>` : ''}</div>
-      <div class="cards" style="grid-template-columns:repeat(4,1fr)">
-        ${card('Video', 'VIDEOS', t.videos, '× ' + money(s.videoRate))}${card('Short', 'SHORTS', t.shorts, '× ' + money(s.shortRate))}
-        ${card('total', paid ? 'PAID' : 'TOTAL DUE', money(t.amount), '', paid ? 'paid' : '')}${card('check', 'NEEDS CHECKING', t.check, '', t.check ? 'attn' : '')}</div>
-      <div class="toolbar"><span class="small faint grow">${entries.length} shown${t.removed ? ` · ${t.removed} removed` : ''} · tap an upload for options</span>
-        <label class="check small"><input type="checkbox" id="fin-removed" ${finState.showRemoved ? 'checked' : ''}>Show removed</label>
-        <a class="btn small ghost" href="${esc(d.sheetUrl)}" target="_blank" rel="noopener">${svg('sheet')}<span>Sheet</span></a>
-        ${editable ? `<button class="btn small ghost" id="fin-settings">${svg('gear')}<span>Settings</span></button>` : ''}</div>
-      <div class="list">${rows || `<div class="empty">${f === 'check' ? 'Nothing to check this month.' : 'Nothing logged for ' + monthLabel(month) + ' yet.'}</div>`}</div>`;
-  }
-
-  function bindFinoggin() {
-    const on = (id, fn) => { const el = $(id); if (el) el.onclick = fn; };
-    on('#fin-sync', () => finSync(false));
-    on('#fin-prev', () => { finState.month = shiftMonth(finState.month, -1); render(); });
-    on('#fin-next', () => { finState.month = shiftMonth(finState.month, 1); render(); });
-    on('#fin-today', () => { finState.month = monthKeyOf(new Date()); render(); });
-    on('#fin-add', finAddForm);
-    on('#fin-settings', finSettingsForm);
-    on('#fin-paid', finTogglePaid);
-    const rm = $('#fin-removed'); if (rm) rm.onchange = () => { finState.showRemoved = rm.checked; render(); };
-    document.querySelectorAll('[data-fcard]').forEach((el) => el.onclick = () => { const k = el.dataset.fcard; finState.filter = (k === 'total' || finState.filter === k) ? null : k; render(); });
-    document.querySelectorAll('[data-fin]').forEach((el) => el.onclick = () => finEntryMenu(el.dataset.fin));
-  }
-
-  function finEntryMenu(key) {
-    const d = finState.data;
-    const e = d.entries.find((x) => x.key === key);
-    if (!e) return;
-    const paid = !!(d.months[e.month] && d.months[e.month].paid);
-    const editable = can('finoggin_edit');
-    const other = e.type === 'Video' ? 'Short' : 'Video';
-    const status = e.codeStatus || (e.source === 'Manual' ? 'Manual' : '—');
-    const body = `<dl class="kv"><dt>Went live</dt><dd>${esc(nice(e.liveDate))}</dd><dt>Type</dt><dd>${e.type}</dd><dt>Code</dt><dd><span class="pid">${esc(e.code || '—')}</span> · ${esc(status)}</dd>
-      ${e.seconds ? `<dt>Length</dt><dd>${fmtLen(e.seconds)}</dd>` : ''}<dt>Amount</dt><dd>${money(e.amount)}</dd>${e.notes ? `<dt>Notes</dt><dd>${esc(e.notes)}</dd>` : ''}</dl>
-      ${FIN_TIPS[e.codeStatus] ? `<p class="small muted">${esc(FIN_TIPS[e.codeStatus])}</p>` : ''}
-      <div class="stage-list" style="margin-top:12px">
-        ${editable && e.status !== 'Removed' && e.code && e.codeStatus !== 'Confirmed' && e.source === 'YouTube' ? `<button data-fa="confirm">✓ Confirm ${esc(e.code)}</button>` : ''}
-        ${editable ? '<button data-fa="code">Set code…</button>' : ''}
-        ${e.link ? `<button data-fa="link">${e.source === 'YouTube' ? 'Open on YouTube' : 'Open link'}</button>` : ''}
-        ${editable && !paid ? `<button data-fa="type">Count as ${other} (${money(other === 'Short' ? d.settings.shortRate : d.settings.videoRate)})</button>` : ''}
-        ${editable && !paid ? (e.status !== 'Removed' ? '<button data-fa="remove">Remove (not mine)</button>' : '<button data-fa="putback">Put back</button>') : ''}
-        ${editable && !paid && e.source === 'Manual' ? '<button data-fa="delete" style="color:var(--danger)">Delete</button>' : ''}
-      </div>${paid ? '<p class="small faint">This month is paid, so it\'s locked.</p>' : ''}`;
-    const m = modal(esc(e.title), body, null, 'narrow');
-    m.el.querySelectorAll('[data-fa]').forEach((b) => b.onclick = async () => {
-      const a = b.dataset.fa;
-      if (a === 'link') { window.open(e.link, '_blank', 'noopener'); return; }
-      m.close();
-      if (a === 'confirm') await finAct('Confirming code…', 'finoggin.confirm', { key });
-      if (a === 'code') finCodePicker(e);
-      if (a === 'type') await finAct('Changing type…', 'finoggin.setType', { key, type: other });
-      if (a === 'remove') await finAct('Removing…', 'finoggin.removed', { key, removed: true });
-      if (a === 'putback') await finAct('Putting back…', 'finoggin.removed', { key, removed: false });
-      if (a === 'delete' && await confirmBox('Delete this item?', '"' + e.title + '" will be removed from the tracker.', 'Delete', true)) await finAct('Deleting…', 'finoggin.delete', { key });
-    });
-  }
-
-  function finCodeOptions(keep) {
-    const d = finState.data;
-    const used = new Set(d.entries.filter((x) => x.code && x.status !== 'Removed').map((x) => x.code));
-    return d.codes.filter((c) => !used.has(c.code) || c.code === keep)
-      .map((c) => `<option value="${esc(c.code)}">${esc(c.code)} · ${c.length ? fmtLen(c.length) : c.exports ? 'export processing' : 'no export yet'}</option>`).join('');
-  }
-
-  function finCodePicker(e) {
-    const prefix = finState.data.settings.codePrefix;
-    const body = `<p class="muted small" style="margin-top:0">Pick one of your ${esc(prefix)} folders, or type a code. Leave blank to clear it.</p>
-      <label class="field"><span>Code</span><input type="text" id="fc-code" list="fc-list" value="${esc(e.code || '')}" placeholder="e.g. ${esc(prefix)}-114" autocomplete="off"></label>
-      <datalist id="fc-list">${finCodeOptions(e.code)}</datalist>
-      ${e.seconds ? `<p class="small faint">This upload is ${fmtLen(e.seconds)} long.</p>` : ''}`;
-    const m = modal('Set code', body, '<button class="btn" data-close>Cancel</button><button class="btn primary" id="fc-save">Save</button>', 'narrow');
-    m.el.querySelector('#fc-save').onclick = async () => { const code = m.el.querySelector('#fc-code').value.trim(); m.close(); await finAct('Saving code…', 'finoggin.setCode', { key: e.key, code }); };
-  }
-
-  function finAddForm() {
-    const prefix = finState.data.settings.codePrefix;
-    const [y, mo] = finState.month.split('-').map(Number);
-    const today = new Date();
-    const def = (today.getFullYear() === y && today.getMonth() + 1 === mo) ? iso(today) : `${y}-${pad(mo)}-01`;
-    const body = `<form id="faform"><div class="row2"><label class="field"><span>Went live</span><input type="date" name="liveDate" value="${def}"></label>
-      <label class="field"><span>Type</span><select name="type"><option>Video</option><option>Short</option></select></label></div>
-      <label class="field"><span>Title *</span><input type="text" name="title"></label>
-      <label class="field"><span>Code</span><input type="text" name="code" list="fa-list" placeholder="e.g. ${esc(prefix)}-114 (optional)" autocomplete="off"></label><datalist id="fa-list">${finCodeOptions('')}</datalist>
-      <label class="field"><span>Link</span><input type="text" name="link" placeholder="Optional"></label>
-      <label class="field"><span>Notes</span><textarea name="notes" rows="2"></textarea></label></form>`;
-    const m = modal('Add a video or Short', body, '<button class="btn" data-close>Cancel</button><button class="btn primary" id="fa-save">Add</button>', 'narrow');
-    m.el.querySelector('#fa-save').onclick = async () => {
-      const fd = new FormData(m.el.querySelector('#faform'));
-      const v = (k) => String(fd.get(k) || '').trim();
-      if (!v('title')) { toast('Give it a title so you can recognise it later.', 'warning'); return; }
-      m.close();
-      const ld = parseDate(v('liveDate'));
-      if (ld) finState.month = monthKeyOf(ld);
-      await finAct('Adding…', 'finoggin.add', { liveDate: v('liveDate'), type: v('type'), title: v('title'), code: v('code'), link: v('link'), notes: v('notes') });
-    };
-  }
-
-  async function finTogglePaid() {
-    const month = finState.month;
-    const d = finState.data;
-    if (d.months[month] && d.months[month].paid) {
-      if (await confirmBox('Unmark ' + monthLabel(month) + ' as paid?', 'The month will be unlocked so it can be changed.', 'Unmark')) await finAct('Updating month…', 'finoggin.paid', { month, paid: false });
-      return;
-    }
-    const t = finTotals(month);
-    const extra = t.check ? ` ${t.check} upload(s) still need checking and will be locked as they are.` : '';
-    if (await confirmBox('Mark ' + monthLabel(month) + ' as paid?', `Videos: ${t.videos} · Shorts: ${t.shorts} · Total: ${money(t.amount)}. The month will be locked so nothing in it changes by accident.${extra}`, 'Mark paid')) {
-      await finAct('Marking month paid…', 'finoggin.paid', { month, paid: true });
-    }
-  }
-
-  function finSettingsForm() {
-    const s = finState.data.settings;
-    const body = `<form id="fsform"><label class="field"><span>Finoggin channel (@handle or link)</span><input type="text" name="channel" value="${esc(s.channel)}"></label>
-      <label class="field"><span>Drive folder with your FNG folders (link or ID)</span><input type="text" name="driveFolderId" value="${esc(s.driveFolderId)}"></label>
-      <div class="row2"><label class="field"><span>Code prefix</span><input type="text" name="codePrefix" value="${esc(s.codePrefix)}"></label>
-      <label class="field"><span>Track from</span><input type="date" name="trackFrom" value="${esc(iso(parseDate(s.trackFrom)))}"></label></div>
-      <div class="row2"><label class="field"><span>£ per video</span><input type="number" step="0.01" name="videoRate" value="${esc(s.videoRate)}"></label>
-      <label class="field"><span>£ per Short</span><input type="number" step="0.01" name="shortRate" value="${esc(s.shortRate)}"></label></div>
-      <p class="small faint">Each item keeps the price it was logged at. These settings are separate from the desktop app's.</p></form>`;
-    const m = modal('Finoggin settings', body, '<button class="btn" data-close>Cancel</button><button class="btn primary" id="fs-save">Save</button>', 'narrow');
-    m.el.querySelector('#fs-save').onclick = async () => {
-      const fd = new FormData(m.el.querySelector('#fsform'));
-      const settings = {}; ['channel', 'driveFolderId', 'codePrefix', 'trackFrom', 'videoRate', 'shortRate'].forEach((k) => { settings[k] = String(fd.get(k) || '').trim(); });
-      m.close();
-      if (await finAct('Saving settings…', 'finoggin.settings', { settings })) finSync(false);
-    };
-  }
-
-  // ------------------------------------------------------------------ USERS
-  let usersCache = null;
-  const PRESETS = {
-    'View only': ['projects_view', 'ideas_view', 'scheduler_view'],
-    'Editor': ['projects_view', 'ideas_view', 'scheduler_view', 'scheduler_edit'],
-    'Manager': ['projects_view', 'projects_edit', 'reviews', 'ideas_view', 'ideas_edit', 'scheduler_view', 'scheduler_edit', 'archive_view', 'finoggin_view'],
-  };
-  function renderUsers() {
-    const list = usersCache ? usersCache.users.map((u) => `<div class="item" data-user="${esc(u.email)}"><div class="main">
-        <div class="title">${esc(u.name || u.email)}</div><div class="sub"><span>${esc(u.email)}</span>
-        ${u.active ? '' : '<span class="badge" style="--c:#F08A97">Disabled</span>'}<span class="faint">${Object.values(u.perms).filter(Boolean).length} permission(s)</span></div></div></div>`).join('') : '';
-    return topbar('Users', `<button class="btn primary" id="new-user">${svg('plus')}<span>Add user</span></button>`) +
-      `<div class="panel"><h3>Owner</h3><div class="muted">${esc(usersCache ? usersCache.owner : state.me.email)} always has full access.</div></div>
-      <div class="list">${usersCache ? (list || '<div class="empty">No other users yet. Add someone and pick what they can see and do.</div>') : '<div class="loading"><div class="spinner"></div></div>'}</div>`;
-  }
-  async function loadUsers(force) {
-    if (usersCache && !force) return;
-    try { usersCache = await api('users.list'); if (state.view === 'users') { $('#main').innerHTML = renderUsers(); bindTop(); renderSync(); } } catch (e) { toast(e.message, 'error'); }
-  }
-  function bindUsers() {
-    const n = $('#new-user'); if (n) n.onclick = () => userForm(null);
-    document.querySelectorAll('[data-user]').forEach((el) => el.onclick = () => userForm(usersCache.users.find((u) => u.email === el.dataset.user)));
-  }
-  function userForm(u) {
-    const perms = (u && u.perms) || {};
-    const body = `<form id="uform"><div class="row2"><label class="field"><span>Email (Google account)</span><input type="email" name="email" value="${esc(u ? u.email : '')}" ${u ? 'disabled' : ''}></label>
-      <label class="field"><span>Name</span><input type="text" name="name" value="${esc(u ? u.name : '')}"></label></div>
-      <label class="check" style="margin-bottom:14px"><input type="checkbox" name="active" ${!u || u.active ? 'checked' : ''}>Access enabled</label>
-      <div class="section-label">Quick presets</div><div class="toolbar">${Object.keys(PRESETS).map((k) => `<button type="button" class="btn small" data-preset="${k}">${k}</button>`).join('')}</div>
-      <div class="section-label">Permissions</div>
-      <div class="perm-grid">${(state.me.permissions || []).map((p) => `<label class="check"><input type="checkbox" name="perm_${p.key}" ${perms[p.key] ? 'checked' : ''}>${esc(p.label)}</label>`).join('')}</div></form>`;
-    const foot = (u ? '<button class="btn danger" id="u-del">Remove</button><span class="grow"></span>' : '') + '<button class="btn" data-close>Cancel</button><button class="btn primary" id="u-save">Save</button>';
-    const m = modal(u ? 'Edit user' : 'Add user', body, foot, 'wide');
-    const form = m.el.querySelector('#uform');
-    m.el.querySelectorAll('[data-preset]').forEach((b) => b.onclick = () => {
-      (state.me.permissions || []).forEach((p) => { form.elements['perm_' + p.key].checked = PRESETS[b.dataset.preset].includes(p.key); });
-    });
-    m.el.querySelector('#u-save').onclick = async () => {
-      const user = { email: u ? u.email : form.elements.email.value.trim(), name: form.elements.name.value.trim(), active: form.elements.active.checked, perms: {} };
-      (state.me.permissions || []).forEach((p) => { user.perms[p.key] = form.elements['perm_' + p.key].checked; });
-      m.close();
-      try { await act('Saving user…', 'users.save', { user }, { success: 'User saved', refresh: false }); await loadUsers(true); } catch (e) { /* shown */ }
-    };
-    const d = m.el.querySelector('#u-del');
-    if (d) d.onclick = async () => {
-      if (!(await confirmBox('Remove ' + u.email + '?', 'They will lose access straight away.', 'Remove', true))) return;
-      m.close();
-      try { await act('Removing…', 'users.delete', { email: u.email }, { success: 'User removed', refresh: false }); await loadUsers(true); } catch (e) { /* shown */ }
-    };
-  }
-
-  // ------------------------------------------------------------------ modal + dialogs
-  function modal(titleHtml, bodyHtml, footHtml, size) {
+  // ------------------------------------------------------------------ modal
+  function modal(o) {
     const ov = document.createElement('div');
     ov.className = 'overlay';
-    ov.innerHTML = `<div class="modal ${size || ''}" role="dialog" aria-modal="true"><div class="modal-head"><h2>${titleHtml}</h2><button class="btn icon ghost" data-close aria-label="Close">${svg('close')}</button></div>
-      <div class="modal-body">${bodyHtml}</div>${footHtml ? `<div class="modal-foot">${footHtml}</div>` : ''}</div>`;
+    ov.innerHTML = `<div class="modal ${o.wide ? 'wide' : ''} ${o.narrow ? 'narrow' : ''}" role="dialog" aria-modal="true" aria-label="${esc(o.title)}">
+      <div class="modal-head"><h2>${esc(o.title)}</h2>${o.head || ''}<button class="btn icon ghost" data-close aria-label="Close">${svg('x')}</button></div>
+      <div class="modal-body">${o.body || ''}</div>${o.foot ? `<div class="modal-foot">${o.foot}</div>` : ''}</div>`;
     document.body.appendChild(ov);
-    document.body.style.overflow = 'hidden';
-    const close = () => { ov.remove(); if (!document.querySelector('.overlay')) document.body.style.overflow = ''; document.removeEventListener('keydown', onKey); };
-    const onKey = (e) => { if (e.key === 'Escape' && ov === [...document.querySelectorAll('.overlay')].pop()) close(); };
-    document.addEventListener('keydown', onKey);
-    ov.addEventListener('click', (e) => { if (e.target === ov || e.target.closest('[data-close]')) close(); });
-    return { el: ov, close };
+    S.modalOpen = true;
+    const close = () => { ov.remove(); S.modalOpen = !!$('.overlay'); if (!S.modalOpen) { renderNav(); render(); } if (o.onClose) o.onClose(); };
+    ov.addEventListener('mousedown', (e) => { if (e.target === ov) close(); });
+    $('[data-close]', ov).onclick = close;
+    const first = $('input, textarea, select', $('.modal-body', ov)); if (first && o.focus) first.focus();
+    return { root: ov, close, body: $('.modal-body', ov) };
   }
-
   function confirmBox(title, text, okLabel, danger) {
-    return new Promise((resolve) => {
-      const m = modal(esc(title), `<p style="margin:0" class="muted">${esc(text)}</p>`,
-        `<button class="btn" data-close>Cancel</button><button class="btn ${danger ? 'danger' : 'primary'}" id="cb-ok">${esc(okLabel || 'OK')}</button>`, 'narrow');
-      let answered = false;
-      m.el.querySelector('#cb-ok').onclick = () => { answered = true; m.close(); resolve(true); };
-      new MutationObserver((_, obs) => { if (!document.body.contains(m.el)) { obs.disconnect(); if (!answered) resolve(false); } }).observe(document.body, { childList: true });
+    return new Promise((res) => {
+      const m = modal({ title, narrow: true, body: `<p style="margin:0">${esc(text)}</p>`, foot: `<button class="btn" data-no>Cancel</button><button class="btn ${danger ? 'danger' : 'primary'}" data-yes>${esc(okLabel)}</button>`, onClose: () => res(false) });
+      $('[data-no]', m.root).onclick = () => m.close();
+      $('[data-yes]', m.root).onclick = () => { m.root.remove(); S.modalOpen = !!$('.overlay'); res(true); };
     });
   }
+  async function busy(btn, fn) {
+    const old = btn ? btn.innerHTML : null;
+    if (btn) { btn.disabled = true; btn.textContent = 'Saving…'; }
+    try { return await fn(); } catch (e) { fail(e); return undefined; } finally { if (btn && btn.isConnected) { btn.disabled = false; btn.innerHTML = old; } }
+  }
+  const sel = (opts, cur) => opts.map(([v, l]) => `<option value="${esc(v)}" ${String(v) === String(cur == null ? '' : cur) ? 'selected' : ''}>${esc(l)}</option>`).join('');
+  const memberOptions = (cur, blank) => [['', blank || 'Unassigned']].concat(
+    S.members.slice().sort((a, b) => (a.role === 'editor' ? -1 : 1) - (b.role === 'editor' ? -1 : 1)).map((m) => [m.user_id, name(m.user_id) + ' · ' + (ROLE_LABEL[m.role] || m.role)]));
 
-  function promptBox(title, text, value, okLabel, multiline) {
-    return new Promise((resolve) => {
-      const input = multiline ? `<textarea id="pb-in" rows="5">${esc(value)}</textarea>` : `<input type="text" id="pb-in" value="${esc(value)}">`;
-      const m = modal(esc(title), `<p class="muted" style="margin-top:0">${esc(text)}</p>${input}`,
-        `<button class="btn" data-close>Cancel</button><button class="btn primary" id="pb-ok">${esc(okLabel || 'OK')}</button>`, 'narrow');
-      let answered = false;
-      const inp = m.el.querySelector('#pb-in'); setTimeout(() => inp.focus(), 50);
-      m.el.querySelector('#pb-ok').onclick = () => {
-        const v = inp.value.trim(); if (!v) { toast('Please write something first.', 'warning'); return; }
-        answered = true; m.close(); resolve(v);
+  // ------------------------------------------------------------------ ideation
+  function viewIdeation(main) {
+    const ideas = S.ideas.filter((i) => i.board_column !== 'sent' && inChannel(i));
+    const votesOf = (id) => S.votes.filter((v) => v.idea_id === id).length;
+    const card = (i) => `<button class="tcard" draggable="${can('ideas_move') || i.created_by === uid() ? 'true' : 'false'}" data-idea="${esc(i.id)}">
+      <span class="t">${esc(i.title)}</span>
+      <span class="chips">${chanChip(i.channel_id)}<span class="chip lg">${esc(i.format)}</span>${stChip(i.approval_status)}</span>
+      <span class="foot">${i.created_by ? who(i.created_by, ' ') : '<span></span>'}<span>${i.board_column === 'pending' ? votesOf(i.id) + ' of ' + needVotes() + ' approvals' : (i.project_id ? 'Paused project' : '')}</span></span></button>`;
+    const counts = Object.fromEntries(IDEA_COLS.map(([k]) => [k, ideas.filter((i) => i.board_column === k).length]));
+    if (!S.ideaColPicked && !counts[S.ideaCol]) { const firstFull = IDEA_COLS.find(([k]) => counts[k]); if (firstFull) S.ideaCol = firstFull[0]; }
+    main.innerHTML = topbar('Ideation', can('ideas_create') ? `<button class="btn primary" id="new-idea">${svg('plus')}<span>New idea</span></button>` : '')
+      + chanBar()
+      + `<div class="coltabs">${IDEA_COLS.map(([k, l]) => `<button class="pill ${S.ideaCol === k ? 'active' : ''}" data-col="${k}">${esc(l)} · ${counts[k]}</button>`).join('')}</div>`
+      + `<div class="board-wrap"><div class="board ideas-board">${IDEA_COLS.map(([k, l]) => `<section class="col ${S.ideaCol === k ? 'show' : ''}" data-drop="${k}" aria-label="${esc(l)}">
+          <div class="col-head"><h2>${esc(l)}<span class="n">${counts[k]}</span></h2></div>
+          ${ideas.filter((i) => i.board_column === k).map(card).join('') || '<div class="faint small" style="padding:6px 4px">Nothing here</div>'}</section>`).join('')}</div></div>`;
+    bindChanBar(main);
+    $$('[data-col]', main).forEach((b) => { b.onclick = () => { S.ideaCol = b.dataset.col; S.ideaColPicked = true; render(); }; });
+    $$('[data-idea]', main).forEach((b) => {
+      b.onclick = () => openIdea(b.dataset.idea);
+      b.ondragstart = (e) => { e.dataTransfer.setData('text/plain', b.dataset.idea); e.dataTransfer.effectAllowed = 'move'; };
+    });
+    $$('[data-drop]', main).forEach((col) => {
+      col.ondragover = (e) => { e.preventDefault(); col.classList.add('drop'); };
+      col.ondragleave = () => col.classList.remove('drop');
+      col.ondrop = async (e) => {
+        e.preventDefault(); col.classList.remove('drop');
+        const id = e.dataTransfer.getData('text/plain'); const to = col.dataset.drop;
+        const i = S.ideas.find((x) => x.id === id); if (!i || i.board_column === to) return;
+        await moveIdea(i, to);
       };
-      new MutationObserver((_, obs) => { if (!document.body.contains(m.el)) { obs.disconnect(); if (!answered) resolve(null); } }).observe(document.body, { childList: true });
+    });
+    const nb = $('#new-idea', main); if (nb) nb.onclick = newIdea;
+  }
+  async function moveIdea(i, to) {
+    try { await db.update('ideas', { id: i.id }, { board_column: to, position: Date.now() / 1000 }); await refresh(); }
+    catch (e) { fail(e); }
+  }
+  function briefFields(brief, editable) {
+    brief = brief || {};
+    return `<div class="brief">${BRIEF.map(([k, l]) => `<div class="r"><div>${esc(l)}</div><div>${editable ? `<textarea data-brief="${k}" aria-label="${esc(l)}">${esc(brief[k] || '')}</textarea>` : `<div style="padding:10px 12px;white-space:pre-wrap">${esc(brief[k] || '') || '<span class="faint">—</span>'}</div>`}</div></div>`).join('')}</div>`;
+  }
+  const readBrief = (root) => Object.fromEntries($$('[data-brief]', root).map((t) => [t.dataset.brief, t.value.trim()]));
+
+  function newIdea() {
+    const chans = S.channels.filter((c) => !S.access.channel_ids || S.access.channel_ids.includes(c.id));
+    const m = modal({
+      title: 'New idea', wide: true, focus: true,
+      body: `<label class="field"><span>Title</span><input type="text" id="ni-title" placeholder="Minecraft, but…"></label>
+        <div class="row2"><label class="field"><span>Channel</span><select id="ni-chan">${sel(chans.map((c) => [c.id, c.name]), S.channel !== 'all' ? S.channel : (chans[0] || {}).id)}</select></label>
+        <label class="field"><span>Format</span><select id="ni-format">${sel([['Long', 'Long'], ['Short', 'Short']], 'Long')}</select></label></div>
+        <label class="field"><span>Put it in</span><select id="ni-col">${sel([['new', 'New ideas'], ['pending', 'Pending approval']], 'new')}</select></label>
+        ${briefFields({}, true)}<div class="err small hidden" id="ni-err" style="color:var(--danger)"></div>`,
+      foot: '<button class="btn" data-close2>Cancel</button><button class="btn primary" id="ni-save">Add idea</button>',
+    });
+    $('[data-close2]', m.root).onclick = m.close;
+    $('#ni-save', m.root).onclick = (e) => busy(e.currentTarget, async () => {
+      const title = $('#ni-title', m.root).value.trim();
+      if (!title) { const er = $('#ni-err', m.root); er.textContent = 'Give the idea a title.'; er.classList.remove('hidden'); return; }
+      const col = $('#ni-col', m.root).value;
+      await db.insert('ideas', { workspace_id: S.ws.id, channel_id: $('#ni-chan', m.root).value, title, format: $('#ni-format', m.root).value,
+        board_column: col, approval_status: col === 'pending' ? 'pending' : 'none', brief: readBrief(m.root), created_by: uid(), position: Date.now() / 1000 });
+      m.close(); await refresh(); toast('Idea added', 'success');
     });
   }
 
-  function typedConfirm(title, text, expected) {
-    return new Promise((resolve) => {
-      const m = modal(esc(title), `<p class="muted" style="margin-top:0">${esc(text)}</p><label class="field"><span>Type ${esc(expected)} to confirm</span><input type="text" id="tc-in" autocomplete="off"></label>`,
-        `<button class="btn" data-close>Cancel</button><button class="btn danger" id="tc-ok" disabled>Delete</button>`, 'narrow');
-      let answered = false;
-      const inp = m.el.querySelector('#tc-in'), ok = m.el.querySelector('#tc-ok');
-      inp.oninput = () => { ok.disabled = inp.value.trim() !== expected; };
-      ok.onclick = () => { answered = true; m.close(); resolve(true); };
-      new MutationObserver((_, obs) => { if (!document.body.contains(m.el)) { obs.disconnect(); if (!answered) resolve(false); } }).observe(document.body, { childList: true });
+  const ACTION_TEXT = {
+    created: 'created it', approved: 'approved', 'approval withdrawn': 'withdrew their approval', feedback: 'gave feedback',
+    'replied to feedback': 'replied to feedback', 'sent to pipeline': 'sent it to the pipeline', 'resumed in pipeline': 'sent it back to the pipeline',
+    'moved back to ideation': 'moved it back to ideation', 'handed to editor': 'handed it to the editor', 'editor changed': 'changed the editor',
+    in_progress: 'started editing', pending_review: 'submitted it for review', 'approved edit': 'approved the edit', 'requested adjustments': 'requested adjustments',
+  };
+  const COL_NAME = Object.fromEntries(IDEA_COLS.concat([['sent', 'Pipeline']]));
+  function activityText(a) {
+    let t = ACTION_TEXT[a.action] || a.action;
+    if (a.action === 'moved') t = `moved it to ${COL_NAME[a.detail.to] || a.detail.to}`;
+    if (a.action === 'stage') t = `moved it to ${a.detail.to}`;
+    if (a.action === 'editor changed' || a.action === 'handed to editor') t += a.detail.editor ? ` (${name(a.detail.editor)})` : '';
+    return `${fmtWhen(a.created_at)} · ${esc(a.actor ? name(a.actor) : 'GlitchGrid')} ${esc(t)}`;
+  }
+  function commentsHtml(list) {
+    return list.length ? list.map((c) => `<div class="cmt ${c.kind === 'feedback' ? 'feedback' : ''}">${avatar(c.author)}<div><div class="meta"><b style="color:var(--text)">${esc(name(c.author))}</b> · ${esc(fmtWhen(c.created_at))}${c.kind === 'feedback' ? ' · feedback' : ''}</div><div class="body">${esc(c.body)}</div></div></div>`).join('') : '<div class="faint small">No comments yet.</div>';
+  }
+
+  async function openIdea(id) {
+    let i = S.ideas.find((x) => x.id === id); if (!i) return;
+    const m = modal({ title: i.title, wide: true, body: '<div class="loading"><div class="spinner"></div></div>' });
+    const draw = async () => {
+      i = S.ideas.find((x) => x.id === id);
+      if (!i) { m.close(); return; }
+      const [comments, activity] = await Promise.all([
+        db.list('comments', { eq: { idea_id: id }, order: [['created_at', true]] }),
+        db.list('activity', { eq: { idea_id: id }, order: [['created_at', false]], limit: 30 }),
+      ]);
+      const votes = S.votes.filter((v) => v.idea_id === id);
+      const mine = votes.some((v) => v.user_id === uid());
+      const creator = i.created_by === uid();
+      const canEdit = can('ideas_move') || creator;
+      const need = needVotes();
+      const pct = Math.min(100, Math.round((votes.length / need) * 100));
+      m.body.innerHTML = `<div class="split"><div class="a">
+          ${canEdit ? `<label class="field"><span>Title</span><input type="text" id="i-title" value="${esc(i.title)}"></label>` : ''}
+          ${briefFields(i.brief, canEdit)}
+          ${canEdit ? '<div class="actions" style="margin:-4px 0 18px"><button class="btn" id="i-save">Save changes</button></div>' : ''}
+          <div class="section-label">Comments and feedback</div>
+          <div class="comments">${commentsHtml(comments)}</div>
+          <label class="field"><span>Add a comment</span><textarea id="i-cmt" rows="2" placeholder="Write a comment"></textarea></label>
+          <div class="actions" style="margin-top:0"><button class="btn" id="i-comment">Comment</button>${creator ? '' : '<button class="btn danger" id="i-feedback">Comment as feedback</button>'}</div>
+          ${creator ? '' : '<div class="faint small" style="margin-top:6px">Feedback clears the approvals and asks the creator to update the idea.</div>'}
+        </div><div class="b">
+          <div class="panel"><div class="meta-list">
+            <div><span>Status</span>${stChip(i.approval_status)}</div>
+            <div><span>Column</span>${canEdit ? `<select id="i-col" style="width:auto">${sel(IDEA_COLS, i.board_column)}</select>` : esc(COL_NAME[i.board_column])}</div>
+            <div><span>Channel</span>${canEdit ? `<select id="i-chan" style="width:auto">${sel(S.channels.map((c) => [c.id, c.name]), i.channel_id)}</select>` : chanChip(i.channel_id)}</div>
+            <div><span>Format</span>${canEdit ? `<select id="i-format" style="width:auto">${sel([['Long', 'Long'], ['Short', 'Short']], i.format)}</select>` : esc(i.format)}</div>
+            <div><span>Created by</span>${i.created_by ? who(i.created_by) : '<span class="faint">Imported</span>'}</div>
+            ${i.project_id ? `<div><span>Project</span><span class="pid">${esc((S.projects.find((p) => p.id === i.project_id) || {}).code || 'Paused')}</span></div>` : ''}
+          </div></div>
+          <div class="panel"><h3 style="justify-content:space-between">Approvals <span class="small">${votes.length} of ${need}</span></h3>
+            <div class="bar ${votes.length >= need ? 'full' : ''}"><div style="width:${pct}%"></div></div>
+            <div style="display:flex;flex-direction:column;gap:6px;margin:10px 0">${votes.map((v) => `<div class="small">${who(v.user_id)} approved</div>`).join('')}</div>
+            ${creator ? '<div class="faint small">You created this idea, so you can\'t approve it.</div>'
+              : can('ideas_approve') ? (mine ? '<button class="btn" id="i-unvote">Withdraw approval</button>' : `<button class="btn primary" id="i-vote">${svg('check')} Approve</button>`) : ''}
+          </div>
+          ${can('projects_edit') ? `<div class="panel"><h3>Pipeline</h3><button class="btn primary" id="i-send" style="width:100%">${i.project_id ? 'Send back to the pipeline' : 'Send to ' + esc(chan(i.channel_id).name) + ' pipeline'}</button>
+            <div class="faint small" style="margin-top:8px">${i.project_id ? 'Resumes its paused project under the same code.' : 'Becomes a project at Ready to record, planned for the channel\'s default editor.'}</div></div>` : ''}
+          <div class="panel"><h3>Activity</h3><div class="log">${activity.map(activityText).join('<br>') || 'No activity yet.'}</div></div>
+          ${(isAdmin() || creator) ? '<button class="btn ghost danger" id="i-del">Delete idea</button>' : ''}
+        </div></div>`;
+      const b = m.body;
+      const on = (sel2, fn) => { const x = $(sel2, b); if (x) x.onclick = (e) => busy(e.currentTarget, fn); };
+      on('#i-save', async () => {
+        await db.update('ideas', { id }, { title: $('#i-title', b).value.trim() || i.title, brief: readBrief(b) });
+        await loadWork(); toast('Saved', 'success'); await draw();
+      });
+      const colSel = $('#i-col', b); if (colSel) colSel.onchange = async () => { try { await db.update('ideas', { id }, { board_column: colSel.value, position: Date.now() / 1000 }); await loadWork(); await draw(); } catch (e) { fail(e); } };
+      const chSel = $('#i-chan', b); if (chSel) chSel.onchange = async () => { try { await db.update('ideas', { id }, { channel_id: chSel.value }); await loadWork(); } catch (e) { fail(e); } };
+      const fmSel = $('#i-format', b); if (fmSel) fmSel.onchange = async () => { try { await db.update('ideas', { id }, { format: fmSel.value }); await loadWork(); } catch (e) { fail(e); } };
+      const comment = async (kind) => {
+        const t = $('#i-cmt', b).value.trim(); if (!t) { toast('Write a comment first.', 'warning'); return; }
+        await db.rpc('add_comment', { p_idea: id, p_project: null, p_body: t, p_kind: kind });
+        await loadWork(); await draw();
+      };
+      on('#i-comment', () => comment('comment'));
+      on('#i-feedback', () => comment('feedback'));
+      on('#i-vote', async () => { await db.rpc('vote_idea', { p_idea: id }); await loadWork(); const now = S.ideas.find((x) => x.id === id); if (now && now.board_column === 'prep' && i.board_column === 'pending') toast('Double approved — moved to Preparation', 'success'); await draw(); });
+      on('#i-unvote', async () => { await db.rpc('unvote_idea', { p_idea: id }); await loadWork(); await draw(); });
+      on('#i-send', async () => { await db.rpc('send_idea_to_pipeline', { p_idea: id }); await loadWork(); toast('Sent to the pipeline', 'success'); m.close(); });
+      on('#i-del', async () => { if (!(await confirmBox('Delete idea?', 'This removes the idea, its comments and approvals.', 'Delete', true))) return; await db.remove('ideas', { id }); await loadWork(); m.close(); });
+    };
+    draw().catch(fail);
+  }
+
+  // ------------------------------------------------------------------ pipeline
+  const editorLine = (p) => p.assigned_editor ? who(p.assigned_editor) : p.planned_editor ? `<span class="who">${avatar(p.planned_editor)}Planned: ${esc(name(p.planned_editor))}</span>` : '<span class="faint">Unassigned</span>';
+  // The board shows three groups; each card keeps its detailed stage as a tag.
+  const GROUPS = [
+    { key: 'record', label: 'Ready to record', stages: ['Ready to Record', 'Awaiting Footage'], dropStage: 'Ready to Record' },
+    { key: 'production', label: 'In production', stages: ['Ready to Edit', 'Editing', 'QC', 'Revisions'], dropStage: 'Ready to Edit' },
+    // An edit approved in QC lands here as Ready to Upload; uploading and scheduling happen from Completed.
+    { key: 'done', label: 'Completed', stages: ['Ready to Upload', 'Scheduled', 'Completed'], dropStage: 'Ready to Upload' },
+  ];
+  const stageChip = (st) => `<span class="chip stage-chip">${esc(st)}</span>`;
+  function viewPipeline(main) {
+    const all = S.projects.filter((p) => inChannel(p) && !p.parent_id);
+    const active = all.filter((p) => !p.paused);
+    const paused = all.filter((p) => p.paused);
+    const shorts = (p) => S.projects.filter((x) => x.parent_id === p.id).length;
+    const order = (a, b) => STAGES.indexOf(a.stage) - STAGES.indexOf(b.stage) || a.code.localeCompare(b.code, undefined, { numeric: true });
+    const card = (p) => `<button class="tcard ${p.paused ? 'paused' : ''}" draggable="${can('projects_edit') && !p.paused ? 'true' : 'false'}" data-proj="${esc(p.id)}">
+      <span class="foot" style="color:inherit"><span class="pid">${esc(p.code)}</span>${stageChip(p.stage)}</span><span class="t">${esc(p.title)}</span>
+      <span class="chips">${S.channel === 'all' ? chanChip(p.channel_id) : ''}<span class="chip lg">${esc(p.format)}</span>${shorts(p) ? `<span class="chip lg">+${shorts(p)} Short${shorts(p) > 1 ? 's' : ''}</span>` : ''}${esChip(p.edit_status)}</span>
+      <span class="foot">${editorLine(p)}</span></button>`;
+    const title = S.channel === 'all' ? 'Pipeline' : chan(S.channel).name + ' pipeline';
+    main.innerHTML = topbar(title) + chanBar()
+      + `<div class="seg" style="margin-bottom:14px"><button class="${S.pipeTab === 'board' ? 'active' : ''}" data-tab="board">Board</button><button class="${S.pipeTab === 'paused' ? 'active' : ''}" data-tab="paused">Paused · ${paused.length}</button></div>`
+      + (S.pipeTab === 'paused'
+        ? `<div class="notice">Paused projects were moved back to ideation. They keep their code and folder, and come back here when they're sent to the pipeline again.</div><div class="list">${paused.map((p) => `<button class="item" data-proj="${esc(p.id)}" style="text-align:left;color:inherit;font:inherit"><div class="main"><div class="title"><span class="pid">${esc(p.code)}</span> ${esc(p.title)}</div><div class="sub">${chanChip(p.channel_id)} In ideation: ${esc(COL_NAME[(S.ideas.find((i) => i.id === p.idea_id) || {}).board_column] || '—')}</div></div></button>`).join('') || '<div class="empty">No paused projects.</div>'}</div>`
+        : `<div class="coltabs">${GROUPS.map((g) => `<button class="pill ${S.pipeCol === g.key ? 'active' : ''}" data-pcol="${g.key}">${esc(g.label)} · ${active.filter((p) => g.stages.includes(p.stage)).length}</button>`).join('')}</div>
+          <div class="board-wrap"><div class="board ideas-board pipe3">${GROUPS.map((g) => { const items = active.filter((p) => g.stages.includes(p.stage)).sort(order); return `<section class="col ${S.pipeCol === g.key ? 'show' : ''}" data-drop="${g.key}" aria-label="${esc(g.label)}"><div class="col-head"><h2>${esc(g.label)}<span class="n">${items.length}</span></h2></div>${items.map(card).join('') || '<div class="faint small" style="padding:6px 4px">Nothing here</div>'}</section>`; }).join('')}</div></div>`);
+    bindChanBar(main);
+    $$('[data-tab]', main).forEach((b) => { b.onclick = () => { S.pipeTab = b.dataset.tab; render(); }; });
+    $$('[data-pcol]', main).forEach((b) => { b.onclick = () => { S.pipeCol = b.dataset.pcol; render(); }; });
+    $$('[data-proj]', main).forEach((b) => {
+      b.onclick = () => openProject(b.dataset.proj);
+      b.ondragstart = (e) => { e.dataTransfer.setData('text/plain', b.dataset.proj); };
+    });
+    $$('[data-drop]', main).forEach((col) => {
+      col.ondragover = (e) => { e.preventDefault(); col.classList.add('drop'); };
+      col.ondragleave = () => col.classList.remove('drop');
+      col.ondrop = async (e) => {
+        e.preventDefault(); col.classList.remove('drop');
+        const p = S.projects.find((x) => x.id === e.dataTransfer.getData('text/plain'));
+        const g = GROUPS.find((x) => x.key === col.dataset.drop);
+        if (!p || !g || g.stages.includes(p.stage)) return;   // moving within a group: change the stage in the project
+        try {
+          await db.rpc('set_project_stage', { p_project: p.id, p_stage: g.dropStage });
+          if (g.key === 'production' && PRE_EDIT.includes(p.stage)) toast(p.planned_editor ? 'Handed to ' + name(p.planned_editor) : 'Ready to edit — no editor planned yet', p.planned_editor ? 'success' : 'warning');
+          await refresh();
+        } catch (er) { fail(er); }
+      };
     });
   }
 
-  // ------------------------------------------------------------------ go
-  $('#signout').onclick = signOut;
-  window.addEventListener('resize', () => document.querySelectorAll('.mobile-only').forEach((el) => { el.style.display = window.innerWidth <= 820 ? '' : 'none'; }));
-  document.addEventListener('visibilitychange', () => {
-    // Coming back to the app after a while: pull fresh data.
-    if (document.visibilityState === 'visible' && state.me && state.data && !state.loading && !document.querySelector('.overlay')) {
-      if (Date.now() - (state.lastLoad || 0) > 2 * 60 * 1000) load(true);
-    }
-  });
-  if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
-  try { const t = localStorage.getItem(TOKEN_KEY); if (validToken(t)) state.token = t; } catch (e) { /* ignore */ }
-  initGoogle();
+  async function openProject(id) {
+    let p = S.projects.find((x) => x.id === id); if (!p) return;
+    const m = modal({ title: p.code + ' · ' + p.title, wide: true, body: '<div class="loading"><div class="spinner"></div></div>' });
+    const draw = async () => {
+      p = S.projects.find((x) => x.id === id);
+      if (!p) { m.close(); return; }
+      const [comments, activity, adjustments] = await Promise.all([
+        db.list('comments', { eq: { project_id: id }, order: [['created_at', true]] }),
+        db.list('activity', { eq: { project_id: id }, order: [['created_at', false]], limit: 30 }),
+        db.list('adjustments', { eq: { project_id: id }, order: [['round', false], ['created_at', true]] }),
+      ]);
+      const edit = can('projects_edit');
+      const isEditor = p.assigned_editor === uid();
+      const si = STAGES.indexOf(p.stage);
+      const latestRound = adjustments.length ? adjustments[0].round : 0;
+      const adj = adjustments.filter((a) => a.round === latestRound);
+      const kids = S.projects.filter((x) => x.parent_id === p.id);
+      const folder = p.drive_folder_url;
+      m.body.innerHTML = `
+        ${p.paused ? '<div class="notice">This project is paused while it\'s back in ideation.</div>' : `<ol class="stage-steps">${STAGES.slice(0, 8).map((s, k) => `<li class="${k < si ? 'done' : k === si ? 'cur' : ''}">${esc(s)}</li>`).join('')}</ol>`}
+        ${edit && !p.paused && PRE_EDIT.includes(p.stage) ? `<div class="handover"><div><b>Footage recorded?</b><div class="muted small">${p.planned_editor ? 'Marking it ready to edit hands it to ' + esc(name(p.planned_editor)) + ' and adds it to their edits.' : 'No editor is planned yet. Pick one on the right first, or it will wait in Editing as unassigned.'}</div></div><button class="btn primary" id="p-handover">${svg('check')} Mark recorded · ready to edit</button></div>` : ''}
+        ${can('review') && p.edit_status === 'pending_review' ? `<div class="handover" style="border-color:var(--attention-border)"><div><b>Ready to review</b><div class="muted small">Submitted ${esc(fmtWhen(p.submitted_at))} by ${esc(name(p.assigned_editor))}</div></div><button class="btn primary" id="p-approve">Approve</button><button class="btn" id="p-adjust">Request adjustments</button></div>` : ''}
+        ${adj.length ? `<div class="adj"><h4>Adjustments · round ${latestRound}</h4>${adj.map((a) => `<label><input type="checkbox" data-adj="${esc(a.id)}" ${a.done ? 'checked' : ''} ${isEditor || can('review') ? '' : 'disabled'}> ${esc(a.body)}</label>`).join('')}</div>` : ''}
+        <div class="split"><div class="a">
+          ${edit ? `<label class="field"><span>Title</span><input type="text" id="p-title" value="${esc(p.title)}"></label>` : ''}
+          ${briefFields(p.brief, edit)}
+          <label class="field"><span>Notes for the editor</span>${edit ? `<textarea id="p-notes" rows="3" placeholder="What the editor needs to know">${esc(p.editor_notes || '')}</textarea>` : `<div class="note">${esc(p.editor_notes || '—')}</div>`}</label>
+          ${edit ? '<div class="actions" style="margin:-4px 0 18px"><button class="btn" id="p-save">Save changes</button></div>' : ''}
+          <div class="section-label">Shorts</div>
+          <div class="list" style="margin-bottom:10px">${kids.map((k) => `<button class="item" data-kid="${esc(k.id)}" style="text-align:left;color:inherit;font:inherit"><div class="main"><div class="title"><span class="pid">${esc(k.code)}</span> ${esc(k.title)}</div></div>${esChip(k.edit_status)}</button>`).join('') || '<div class="faint small">No Shorts yet.</div>'}</div>
+          ${edit ? '<button class="btn small" id="p-addshort">' + svg('plus') + ' Add Short</button>' : ''}
+          <div class="section-label">Comments</div>
+          <div class="comments">${commentsHtml(comments)}</div>
+          <label class="field"><span>Add a comment</span><textarea id="p-cmt" rows="2" placeholder="Write a comment"></textarea></label>
+          <button class="btn" id="p-comment">Comment</button>
+        </div><div class="b">
+          <div class="panel"><div class="meta-list">
+            <div><span>Channel</span>${chanChip(p.channel_id)}</div>
+            <div><span>Stage</span>${edit && !p.paused ? `<select id="p-stage" style="width:auto">${sel(STAGES.map((s) => [s, s]), p.stage)}</select>` : esc(p.stage)}</div>
+            ${p.edit_status ? `<div><span>Edit</span>${esChip(p.edit_status)}</div>` : ''}
+            <div><span>Format</span>${esc(p.format)}</div>
+            <div><span>Record date</span>${edit ? `<input type="date" id="p-rec" value="${esc(p.record_date || '')}" style="width:auto">` : esc(fmtDate(p.record_date) || '—')}</div>
+            <div><span>Edit due</span>${edit ? `<input type="date" id="p-due" value="${esc(p.due_date || '')}" style="width:auto">` : esc(fmtDate(p.due_date) || '—')}</div>
+            <div><span>Drive folder</span>${folder ? `<a href="${esc(folder)}" target="_blank" rel="noopener">${svg('folder')} Open</a>` : `<span class="faint">${chan(p.channel_id).extras && chan(p.channel_id).extras.drive_folder_id ? 'Being created…' : 'Not linked'}</span>`}</div>
+          </div>${edit ? `<label class="field" style="margin:12px 0 0"><span>Drive folder link</span><input type="text" id="p-folder" value="${esc(folder || '')}" placeholder="https://drive.google.com/…"></label>` : ''}</div>
+          <div class="panel"><h3>Editor</h3>
+            <div class="small" style="margin-bottom:8px">${editorLine(p)}${!p.assigned_editor && p.planned_editor ? '<div class="faint small" style="margin-top:4px">Not visible to them until it\'s ready to edit.</div>' : ''}</div>
+            ${can('editing_manage') ? `<label class="field" style="margin:0"><span>${PRE_EDIT.includes(p.stage) ? 'Planned editor' : 'Editor'}</span><select id="p-editor">${sel(memberOptions(), p.assigned_editor || p.planned_editor || '')}</select></label>` : ''}
+          </div>
+          ${edit && !p.paused ? `<div class="panel"><h3>Move</h3><label class="field"><span>Move back to ideation</span><select id="p-pausecol">${sel(IDEA_COLS, 'new')}</select></label><button class="btn" id="p-pause" style="width:100%;color:var(--attention);border-color:var(--attention-border)">Move back to ideation</button>
+            <div class="faint small" style="margin-top:8px">Keeps ${esc(p.code)}, its editor row and folder, and takes it out of the editor's list.</div>
+            ${['Scheduled', 'Completed', 'Ready to Upload'].includes(p.stage) ? '<button class="btn" id="p-archive" style="width:100%;margin-top:10px">Archive project</button>' : ''}</div>` : ''}
+          <div class="panel"><h3>Activity</h3><div class="log">${activity.map(activityText).join('<br>') || 'No activity yet.'}</div></div>
+        </div></div>`;
+      const b = m.body;
+      const on = (s, fn) => { const x = $(s, b); if (x) x.onclick = (e) => busy(e.currentTarget, fn); };
+      const reload = async () => { await loadWork(); await draw(); };
+      on('#p-handover', async () => { await db.rpc('set_project_stage', { p_project: id, p_stage: 'Ready to Edit' }); toast(p.planned_editor ? 'Handed to ' + name(p.planned_editor) : 'Ready to edit', 'success'); await reload(); });
+      on('#p-approve', async () => { await db.rpc('review_approve', { p_project: id }); toast('Edit approved', 'success'); await reload(); });
+      on('#p-adjust', async () => {
+        const mm = modal({ title: 'Request adjustments', narrow: true, focus: true, body: '<label class="field"><span>One adjustment per line</span><textarea id="adj-t" rows="6" placeholder="Trim the intro to under 10 seconds"></textarea></label>', foot: '<button class="btn" data-c>Cancel</button><button class="btn primary" id="adj-go">Send to editor</button>' });
+        $('[data-c]', mm.root).onclick = mm.close;
+        $('#adj-go', mm.root).onclick = (e) => busy(e.currentTarget, async () => {
+          const items = $('#adj-t', mm.root).value.split('\n').map((s) => s.trim()).filter(Boolean);
+          if (!items.length) { toast('Add at least one adjustment.', 'warning'); return; }
+          await db.rpc('review_request_adjustments', { p_project: id, p_items: items });
+          mm.root.remove(); S.modalOpen = true; toast('Adjustments sent', 'success'); await reload();
+        });
+      });
+      $$('[data-adj]', b).forEach((c) => { c.onchange = async () => { try { await db.rpc('toggle_adjustment', { p_adjustment: c.dataset.adj, p_done: c.checked }); } catch (e) { fail(e); c.checked = !c.checked; } }; });
+      on('#p-save', async () => {
+        await db.update('projects', { id }, { title: $('#p-title', b).value.trim() || p.title, brief: readBrief(b), editor_notes: $('#p-notes', b).value.trim() || null,
+          record_date: $('#p-rec', b).value || null, due_date: $('#p-due', b).value || null, drive_folder_url: $('#p-folder', b).value.trim() || null });
+        toast('Saved', 'success'); await reload();
+      });
+      const st = $('#p-stage', b); if (st) st.onchange = async () => { try { await db.rpc('set_project_stage', { p_project: id, p_stage: st.value }); await reload(); } catch (e) { fail(e); } };
+      const ed = $('#p-editor', b); if (ed) ed.onchange = async () => { try { await db.rpc('set_project_editor', { p_project: id, p_editor: ed.value || null }); toast('Editor updated', 'success'); await reload(); } catch (e) { fail(e); } };
+      on('#p-pause', async () => { await db.rpc('pause_project', { p_project: id, p_column: $('#p-pausecol', b).value }); toast('Moved back to ideation', 'success'); await loadWork(); m.close(); });
+      on('#p-archive', async () => { if (!(await confirmBox('Archive ' + p.code + '?', 'It moves to the Archive. You can restore it from there.', 'Archive'))) return; await db.update('projects', { id }, { archived: true, archived_on: today() }); await loadWork(); m.close(); });
+      on('#p-comment', async () => { const t = $('#p-cmt', b).value.trim(); if (!t) { toast('Write a comment first.', 'warning'); return; } await db.rpc('add_comment', { p_idea: null, p_project: id, p_body: t, p_kind: 'comment' }); await draw(); });
+      on('#p-addshort', async () => {
+        const n = kids.length + 1;
+        await db.insert('projects', { workspace_id: S.ws.id, channel_id: p.channel_id, code: p.code + '-S' + n, parent_id: p.id, title: p.title + ' · Short ' + n, format: 'Short',
+          stage: p.stage, planned_editor: p.planned_editor, assigned_editor: PRE_EDIT.includes(p.stage) ? null : p.assigned_editor,
+          edit_status: PRE_EDIT.includes(p.stage) || !p.assigned_editor ? null : 'not_started', created_by: uid() });
+        toast('Short added', 'success'); await reload();
+      });
+      $$('[data-kid]', b).forEach((k) => { k.onclick = () => { m.root.remove(); S.modalOpen = false; openProject(k.dataset.kid); }; });
+    };
+    draw().catch(fail);
+  }
+
+  // ------------------------------------------------------------------ my edits (editor)
+  async function viewMyEdits(main) {
+    const mine = S.projects.filter((p) => p.assigned_editor === uid() && !p.paused && !PRE_EDIT.includes(p.stage) && inChannel(p));
+    const show = mine.filter((p) => S.editsFilter === 'all' || (S.editsFilter === 'active' ? p.edit_status !== 'complete' : p.edit_status === 'complete'));
+    const n = (s) => mine.filter((p) => p.edit_status === s).length;
+    const myChans = S.channels.filter((c) => mine.some((p) => p.channel_id === c.id));
+    main.innerHTML = topbar('My edits') + (myChans.length > 1 ? chanBar() : '')
+      + `<div class="stats"><div class="stat"><div class="k">To start</div><div class="v">${n('not_started')}</div></div><div class="stat"><div class="k">In progress</div><div class="v">${n('in_progress')}</div></div><div class="stat"><div class="k">Adjustments</div><div class="v">${n('adjustments')}</div></div><div class="stat"><div class="k">Waiting for review</div><div class="v">${n('pending_review')}</div></div></div>`
+      + `<div class="seg" style="margin-bottom:14px">${[['active', 'Active'], ['done', 'Completed'], ['all', 'All']].map(([k, l]) => `<button class="${S.editsFilter === k ? 'active' : ''}" data-f="${k}">${l}</button>`).join('')}</div>`
+      + `<div class="edits" id="edits">${show.length ? '<div class="loading"><div class="spinner"></div></div>' : '<div class="empty" style="grid-column:1/-1">Nothing here right now. New edits appear here when they\'re ready for you.</div>'}</div>`;
+    bindChanBar(main);
+    $$('[data-f]', main).forEach((b) => { b.onclick = () => { S.editsFilter = b.dataset.f; render(); }; });
+    if (!show.length) return;
+    let adj = [];
+    try { adj = await db.list('adjustments', { in: { project_id: show.map((p) => p.id) }, order: [['round', false], ['created_at', true]] }); } catch (e) { console.warn(e); }
+    const box = $('#edits', main); if (!box) return;
+    const btnFor = (p) => ({ not_started: `<button class="btn primary" data-act="in_progress" data-id="${p.id}">Start editing</button>`,
+      in_progress: `<button class="btn primary" data-act="pending_review" data-id="${p.id}">Submit for review</button>`,
+      adjustments: `<button class="btn primary" data-act="pending_review" data-id="${p.id}">Resubmit for review</button>`,
+      pending_review: '<span class="muted small">Waiting for review</span>', complete: '<span class="small" style="color:var(--success)">Approved</span>' }[p.edit_status] || '');
+    box.innerHTML = show.map((p) => {
+      const mineAdj = adj.filter((a) => a.project_id === p.id);
+      const r = mineAdj.length ? mineAdj[0].round : 0;
+      const cur = mineAdj.filter((a) => a.round === r);
+      return `<div class="ecard"><div class="top"><div><div class="pid">${esc(p.code)}</div><div class="t">${esc(p.title)}</div></div>${esChip(p.edit_status)}</div>
+        <div class="chips" style="display:flex;gap:6px;flex-wrap:wrap;align-items:center"><span class="chip lg">${esc(p.format)}</span>${chanChip(p.channel_id)}${p.due_date ? `<span class="muted small">Due ${esc(fmtDate(p.due_date))}</span>` : ''}</div>
+        ${p.edit_status === 'adjustments' && cur.length ? `<div class="adj" style="margin:0"><h4>Adjustments</h4>${cur.map((a) => `<label><input type="checkbox" data-adj="${esc(a.id)}" ${a.done ? 'checked' : ''}> ${esc(a.body)}</label>`).join('')}</div>` : ''}
+        ${p.editor_notes ? `<div class="note"><span class="muted">Notes · </span>${esc(p.editor_notes)}</div>` : ''}
+        <div class="acts">${p.drive_folder_url ? `<a class="btn" href="${esc(p.drive_folder_url)}" target="_blank" rel="noopener">${svg('folder')} Drive folder</a>` : ''}<button class="btn" data-open="${p.id}">Details</button><span class="grow"></span>${btnFor(p)}</div></div>`;
+    }).join('');
+    $$('[data-act]', box).forEach((b) => { b.onclick = (e) => busy(e.currentTarget, async () => { await db.rpc('editor_set_status', { p_project: b.dataset.id, p_status: b.dataset.act }); toast(b.dataset.act === 'in_progress' ? 'Started' : 'Submitted for review', 'success'); await refresh(); }); });
+    $$('[data-adj]', box).forEach((c) => { c.onchange = async () => { try { await db.rpc('toggle_adjustment', { p_adjustment: c.dataset.adj, p_done: c.checked }); } catch (e) { fail(e); c.checked = !c.checked; } }; });
+    $$('[data-open]', box).forEach((b) => { b.onclick = () => openProject(b.dataset.open); });
+  }
+
+  // ------------------------------------------------------------------ editing overview
+  function viewEditing(main) {
+    const ps = S.projects.filter((p) => inChannel(p) && !p.paused);
+    const review = ps.filter((p) => p.edit_status === 'pending_review');
+    const unassigned = ps.filter((p) => !PRE_EDIT.includes(p.stage) && !p.assigned_editor && !['Ready to Upload', 'Scheduled', 'Completed'].includes(p.stage));
+    const coming = ps.filter((p) => PRE_EDIT.includes(p.stage) && p.planned_editor);
+    const editors = Array.from(new Set(ps.filter((p) => p.assigned_editor && p.edit_status && p.edit_status !== 'complete').map((p) => p.assigned_editor)));
+    const row = (p, extra) => `<div class="item" style="cursor:default"><div class="main"><div class="title"><span class="pid">${esc(p.code)}</span> ${esc(p.title)}</div><div class="sub">${chanChip(p.channel_id)} ${extra || ''}</div></div>
+      <button class="btn small" data-open="${p.id}">Open</button></div>`;
+    main.innerHTML = topbar('Editing') + chanBar()
+      + `<div class="section-label">Waiting for review · ${review.length}</div><div class="list">${review.map((p) => row(p, `${who(p.assigned_editor)} · submitted ${esc(fmtWhen(p.submitted_at))}`)).join('') || '<div class="empty">Nothing waiting for review.</div>'}</div>`
+      + `<div class="split" style="margin-top:6px"><div class="a"><div class="section-label">Editors</div>${editors.map((e) => { const mine = ps.filter((p) => p.assigned_editor === e && p.edit_status !== 'complete'); const c = (s) => mine.filter((p) => p.edit_status === s).length;
+          return `<div class="panel"><div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">${who(e)}<b class="small">${mine.length} active</b></div><div class="muted small">${c('not_started')} to start · ${c('in_progress')} in progress · ${c('adjustments')} adjustments · ${c('pending_review')} in review</div></div>`; }).join('') || '<div class="empty">No editors have active work.</div>'}
+        </div><div class="b"><div class="section-label">Ready to edit, no editor · ${unassigned.length}</div><div class="list">${unassigned.map((p) => `<div class="item" style="cursor:default"><div class="main"><div class="title"><span class="pid">${esc(p.code)}</span> ${esc(p.title)}</div><div class="sub">${chanChip(p.channel_id)}</div></div>${can('editing_manage') ? `<select data-assign="${p.id}" style="width:auto" aria-label="Assign editor">${sel(memberOptions(null, 'Assign editor…'), '')}</select>` : ''}</div>`).join('') || '<div class="empty">Every edit has an editor.</div>'}</div>
+        <div class="section-label">Coming up · planned, not handed over</div><div class="list">${coming.map((p) => row(p, `${esc(p.stage)} · planned: ${esc(name(p.planned_editor))}`)).join('') || '<div class="faint small">Nothing planned yet.</div>'}</div></div></div>`;
+    bindChanBar(main);
+    $$('[data-open]', main).forEach((b) => { b.onclick = () => openProject(b.dataset.open); });
+    $$('[data-assign]', main).forEach((s) => { s.onchange = async () => { if (!s.value) return; try { await db.rpc('set_project_editor', { p_project: s.dataset.assign, p_editor: s.value }); toast('Editor assigned', 'success'); await refresh(); } catch (e) { fail(e); } }; });
+  }
+
+  // ------------------------------------------------------------------ scheduler
+  async function viewSchedule(main) {
+    main.innerHTML = topbar('Scheduler', can('schedule_edit') ? `<button class="btn primary" id="s-add">${svg('plus')}<span>Add upload</span></button>` : '') + chanBar() + '<div id="s-list"><div class="loading"><div class="spinner"></div></div></div>';
+    bindChanBar(main);
+    const add = $('#s-add', main); if (add) add.onclick = () => editSchedule(null);
+    const rows = (await db.list('schedule_entries', { eq: { workspace_id: S.ws.id }, order: [['upload_date', true]] })).filter((r) => S.channel === 'all' || r.channel_id === S.channel);
+    const box = $('#s-list', main); if (!box) return;
+    box.innerHTML = rows.length ? `<div class="panel scroll-x" style="padding:0"><table class="table"><thead><tr><th>Date</th><th>Upload</th><th>Type</th><th>Thumbnail</th><th>Status</th></tr></thead><tbody>${rows.map((r) => `<tr data-s="${r.id}" style="cursor:pointer"><td>${esc(fmtDate(r.upload_date) || '—')}</td><td>${r.channel_id ? chanChip(r.channel_id) + ' ' : ''}${esc(r.label)}</td><td>${esc(r.kind)}</td><td>${esc(r.thumbnail_status || '—')}</td><td>${esc(r.upload_status)}</td></tr>`).join('')}</tbody></table></div>`
+      : '<div class="empty">No uploads scheduled yet.</div>';
+    if (can('schedule_edit')) $$('[data-s]', box).forEach((tr) => { tr.onclick = () => editSchedule(rows.find((r) => r.id === tr.dataset.s)); });
+  }
+  function editSchedule(r) {
+    r = r || { label: '', kind: 'Video', upload_status: 'Not Uploaded', channel_id: S.channel !== 'all' ? S.channel : null };
+    const projs = S.projects.filter((p) => !p.paused);
+    const m = modal({ title: r.id ? 'Edit upload' : 'Add upload', narrow: true,
+      body: `<label class="field"><span>Project (optional)</span><select id="se-proj">${sel([['', 'None']].concat(projs.map((p) => [p.id, p.code + ' · ' + p.title])), r.project_id || '')}</select></label>
+        <label class="field"><span>Label</span><input type="text" id="se-label" value="${esc(r.label)}"></label>
+        <div class="row2"><label class="field"><span>Type</span><select id="se-kind">${sel([['Video', 'Video'], ['Short', 'Short']], r.kind)}</select></label><label class="field"><span>Date</span><input type="date" id="se-date" value="${esc(r.upload_date || '')}"></label></div>
+        <div class="row2"><label class="field"><span>Thumbnail</span><input type="text" id="se-thumb" value="${esc(r.thumbnail_status || '')}" placeholder="Done"></label><label class="field"><span>Status</span><select id="se-status">${sel([['Not Uploaded', 'Not uploaded'], ['Scheduled', 'Scheduled'], ['Uploaded', 'Uploaded']], r.upload_status)}</select></label></div>
+        <label class="field"><span>Channel</span><select id="se-chan">${sel([['', '—']].concat(S.channels.map((c) => [c.id, c.name])), r.channel_id || '')}</select></label>`,
+      foot: `${r.id ? '<button class="btn danger" id="se-del">Delete</button><span class="grow"></span>' : ''}<button class="btn primary" id="se-save">Save</button>` });
+    $('#se-proj', m.root).onchange = (e) => { const p = projs.find((x) => x.id === e.target.value); if (p) { $('#se-label', m.root).value = p.code + ' · ' + p.title; $('#se-chan', m.root).value = p.channel_id; $('#se-kind', m.root).value = p.format === 'Short' ? 'Short' : 'Video'; } };
+    $('#se-save', m.root).onclick = (e) => busy(e.currentTarget, async () => {
+      const row = { project_id: $('#se-proj', m.root).value || null, label: $('#se-label', m.root).value.trim() || 'Upload', kind: $('#se-kind', m.root).value, upload_date: $('#se-date', m.root).value || null,
+        thumbnail_status: $('#se-thumb', m.root).value.trim() || null, upload_status: $('#se-status', m.root).value, channel_id: $('#se-chan', m.root).value || null };
+      if (r.id) await db.update('schedule_entries', { id: r.id }, row); else await db.insert('schedule_entries', Object.assign({ workspace_id: S.ws.id }, row));
+      m.close();
+    });
+    const del = $('#se-del', m.root); if (del) del.onclick = (e) => busy(e.currentTarget, async () => { await db.remove('schedule_entries', { id: r.id }); m.close(); });
+  }
+
+  // ------------------------------------------------------------------ payments
+  async function viewPayments(main) {
+    main.innerHTML = topbar('Payments', can('payments_edit') ? `<button class="btn primary" id="pay-add">${svg('plus')}<span>Add payment</span></button>` : '') + '<div id="pay"><div class="loading"><div class="spinner"></div></div></div>';
+    const add = $('#pay-add', main); if (add) add.onclick = () => editPayment(null);
+    const rows = await db.list('payments', { eq: { workspace_id: S.ws.id }, order: [['sort', false]] });
+    const box = $('#pay', main); if (!box) return;
+    const total = rows.reduce((s, r) => s + Number(r.gbp_amount || 0), 0);
+    const year = new Date().getFullYear();
+    const thisYear = rows.filter((r) => r.paid_on && r.paid_on.startsWith(String(year))).reduce((s, r) => s + Number(r.gbp_amount || 0), 0);
+    box.innerHTML = `<div class="stats" style="grid-template-columns:repeat(3,minmax(0,1fr))"><div class="stat"><div class="k">Paid in total</div><div class="v">${money(total)}</div></div><div class="stat"><div class="k">Paid in ${year}</div><div class="v">${money(thisYear)}</div></div><div class="stat"><div class="k">Payments</div><div class="v">${rows.length}</div></div></div>
+      <div class="panel scroll-x" style="padding:0"><table class="table"><thead><tr><th>Period</th><th class="num">Projects</th><th class="num">Invoice</th><th class="num">GBP</th><th>Status</th><th>Paid on</th><th>Reference</th><th>Notes</th></tr></thead><tbody>
+      ${rows.map((r) => `<tr data-pay="${r.id}" style="${can('payments_edit') ? 'cursor:pointer' : ''}"><td><b>${esc(r.period)}</b></td><td class="num">${esc(r.project_count ?? '')}</td><td class="num">${r.invoice_total != null ? esc((r.invoice_currency === 'USD' ? '$' : '£') + Number(r.invoice_total).toFixed(2)) : ''}</td><td class="num">${r.gbp_amount != null ? money(r.gbp_amount) : ''}</td><td>${esc(r.status)}</td><td>${esc(fmtDate(r.paid_on))}</td><td class="small">${esc(r.reference || '')}</td><td class="small muted">${esc(r.notes || '')}</td></tr>`).join('') || '<tr><td colspan="8" class="faint">No payments yet.</td></tr>'}</tbody></table></div>`;
+    if (can('payments_edit')) $$('[data-pay]', box).forEach((tr) => { tr.onclick = () => editPayment(rows.find((r) => r.id === tr.dataset.pay)); });
+  }
+  function editPayment(r) {
+    r = r || { period: '', status: 'Pending', invoice_currency: 'GBP' };
+    const m = modal({ title: r.id ? 'Edit payment' : 'Add payment', narrow: true,
+      body: `<div class="row2"><label class="field"><span>Period</span><input type="text" id="py-period" value="${esc(r.period)}" placeholder="Dec-26"></label><label class="field"><span>Projects</span><input type="number" id="py-count" value="${esc(r.project_count ?? '')}"></label></div>
+        <div class="row2"><label class="field"><span>Invoice total</span><input type="number" step="0.01" id="py-total" value="${esc(r.invoice_total ?? '')}"></label><label class="field"><span>Currency</span><select id="py-cur">${sel([['GBP', 'GBP'], ['USD', 'USD']], r.invoice_currency || 'GBP')}</select></label></div>
+        <div class="row2"><label class="field"><span>Amount in GBP</span><input type="number" step="0.01" id="py-gbp" value="${esc(r.gbp_amount ?? '')}"></label><label class="field"><span>Status</span><select id="py-status">${sel([['Pending', 'Pending'], ['Invoiced', 'Invoiced'], ['Completed', 'Completed']], r.status)}</select></label></div>
+        <div class="row2"><label class="field"><span>Paid on</span><input type="date" id="py-paid" value="${esc(r.paid_on || '')}"></label><label class="field"><span>Reference</span><input type="text" id="py-ref" value="${esc(r.reference || '')}"></label></div>
+        <label class="field"><span>Notes</span><textarea id="py-notes" rows="2">${esc(r.notes || '')}</textarea></label>`,
+      foot: `${r.id ? '<button class="btn danger" id="py-del">Delete</button><span class="grow"></span>' : ''}<button class="btn primary" id="py-save">Save</button>` });
+    const num = (s) => { const v = $(s, m.root).value; return v === '' ? null : Number(v); };
+    $('#py-save', m.root).onclick = (e) => busy(e.currentTarget, async () => {
+      const row = { period: $('#py-period', m.root).value.trim() || 'Payment', project_count: num('#py-count'), invoice_total: num('#py-total'), invoice_currency: $('#py-cur', m.root).value,
+        gbp_amount: num('#py-gbp'), status: $('#py-status', m.root).value, paid_on: $('#py-paid', m.root).value || null, reference: $('#py-ref', m.root).value.trim() || null, notes: $('#py-notes', m.root).value.trim() || null };
+      if (r.id) await db.update('payments', { id: r.id }, row);
+      else { const all = await db.list('payments', { eq: { workspace_id: S.ws.id } }); await db.insert('payments', Object.assign({ workspace_id: S.ws.id, sort: all.reduce((s, x) => Math.max(s, x.sort), -1) + 1 }, row)); }
+      m.close();
+    });
+    const del = $('#py-del', m.root); if (del) del.onclick = (e) => busy(e.currentTarget, async () => { if (!(await confirmBox('Delete payment?', 'This removes the payment record.', 'Delete', true))) return; await db.remove('payments', { id: r.id }); m.close(); });
+  }
+
+  // ------------------------------------------------------------------ archive
+  async function viewArchive(main) {
+    main.innerHTML = topbar('Archive') + chanBar() + '<div id="arc"><div class="loading"><div class="spinner"></div></div></div>';
+    bindChanBar(main);
+    const rows = (await db.list('projects', { eq: { workspace_id: S.ws.id, archived: true }, order: [['code', false]] })).filter(inChannel);
+    const box = $('#arc', main); if (!box) return;
+    box.innerHTML = rows.length ? `<div class="panel scroll-x" style="padding:0"><table class="table"><thead><tr><th>Project</th><th>Completed</th><th>Uploaded</th><th>Payment</th><th class="num">Due</th></tr></thead><tbody>${rows.map((p) => `<tr data-arc="${p.id}" style="cursor:pointer"><td><span class="pid">${esc(p.code)}</span> ${esc(p.title)}</td><td>${esc(fmtDate(p.date_completed))}</td><td>${esc(fmtDate(p.main_upload_date))}</td><td>${esc(p.payment_month || '')}</td><td class="num">${p.amount_due != null ? money(p.amount_due) : ''}</td></tr>`).join('')}</tbody></table></div>` : '<div class="empty">Nothing archived yet.</div>';
+    $$('[data-arc]', box).forEach((tr) => { tr.onclick = () => {
+      const p = rows.find((x) => x.id === tr.dataset.arc);
+      const m = modal({ title: p.code + ' · ' + p.title, body: `<dl class="kv">
+        <dt>Channel</dt><dd>${chanChip(p.channel_id)}</dd><dt>Description</dt><dd>${esc(p.description || (p.brief || {}).idea || '—')}</dd><dt>Goal</dt><dd>${esc(p.goal || '—')}</dd>
+        <dt>Recorded</dt><dd>${esc(fmtDate(p.record_date) || '—')}</dd><dt>Completed</dt><dd>${esc(fmtDate(p.date_completed) || '—')}</dd>
+        <dt>Main upload</dt><dd>${esc(fmtDate(p.main_upload_date) || '—')}</dd><dt>Final upload</dt><dd>${esc(fmtDate(p.final_upload_date) || '—')}</dd>
+        <dt>Shorts</dt><dd>${esc(p.shorts_planned ?? '—')}</dd><dt>Payment</dt><dd>${esc(p.payment_month || '—')} ${p.amount_due != null ? '· ' + money(p.amount_due) : ''}</dd>
+        <dt>Archived</dt><dd>${esc(fmtDate(p.archived_on) || '—')}</dd>${p.youtube_url ? `<dt>YouTube</dt><dd><a href="${esc(p.youtube_url)}" target="_blank" rel="noopener">${esc(p.youtube_url)}</a></dd>` : ''}</dl>`,
+        foot: can('projects_edit') ? '<button class="btn" id="a-restore">Restore to pipeline</button>' : '' });
+      const rb = $('#a-restore', m.root); if (rb) rb.onclick = (e) => busy(e.currentTarget, async () => { await db.update('projects', { id: p.id }, { archived: false, archived_on: null }); await loadWork(); toast('Restored', 'success'); m.close(); });
+    }; });
+  }
+
+  // ------------------------------------------------------------------ Finoggin uploads tracker
+  async function viewFinoggin(main) {
+    main.innerHTML = topbar('Finoggin uploads') + '<div id="fin"><div class="loading"><div class="spinner"></div></div></div>';
+    const [rows, settingsRows] = await Promise.all([
+      db.list('finoggin_uploads', { eq: { workspace_id: S.ws.id }, order: [['live_date', false]] }),
+      db.list('finoggin_settings', { eq: { workspace_id: S.ws.id } }),
+    ]);
+    const st = (settingsRows[0] || {}).settings || {};
+    const months = Array.from(new Set(rows.map((r) => r.month).filter(Boolean))).sort().reverse();
+    if (!S.finMonth || !months.includes(S.finMonth)) S.finMonth = months[0] || today().slice(0, 7);
+    const list = rows.filter((r) => r.month === S.finMonth);
+    const counted = list.filter((r) => r.status === 'Counted');
+    const vids = counted.filter((r) => r.kind === 'Video').length, shorts = counted.filter((r) => r.kind === 'Short').length;
+    const sum = counted.reduce((s, r) => s + Number(r.amount || 0), 0);
+    const label = (m) => new Date(m + '-01T12:00:00').toLocaleDateString('en-GB', { month: 'long', year: 'numeric' });
+    const box = $('#fin', main); if (!box) return;
+    box.innerHTML = `<div class="toolbar"><select id="fin-month" style="width:auto">${sel(months.map((m) => [m, label(m)]), S.finMonth)}</select><span class="muted small">${esc(st.channel_handle || '')} · £${esc(st.rate_video ?? 25)} per video, £${esc(st.rate_short ?? 5)} per Short</span></div>
+      <div class="stats"><div class="stat"><div class="k">Videos</div><div class="v">${vids}</div></div><div class="stat"><div class="k">Shorts</div><div class="v">${shorts}</div></div><div class="stat"><div class="k">Due</div><div class="v">${money(sum)}</div></div><div class="stat"><div class="k">Removed</div><div class="v">${list.length - counted.length}</div></div></div>
+      <div class="notice">New uploads are added from YouTube every hour and matched to their FNG code automatically.</div>
+      <div class="panel scroll-x" style="padding:0"><table class="table"><thead><tr><th>Live</th><th>Type</th><th>Title</th><th>Code</th><th class="num">Amount</th><th>Status</th></tr></thead><tbody>${list.map((r) => `<tr><td>${esc(fmtDate(r.live_date))}</td><td>${esc(r.kind)}</td><td>${r.link ? `<a href="${esc(r.link)}" target="_blank" rel="noopener">${esc(r.title)}</a>` : esc(r.title)}</td><td>${can('finoggin_edit') ? `<input type="text" data-code="${esc(r.video_key)}" value="${esc(r.code || '')}" style="width:110px;padding:6px 8px">` : esc(r.code || '—')}</td><td class="num">${money(r.amount)}</td><td>${can('finoggin_edit') ? `<select data-st="${esc(r.video_key)}" style="width:auto;padding:6px 30px 6px 8px">${sel([['Counted', 'Counted'], ['Removed', 'Removed']], r.status)}</select>` : esc(r.status)}</td></tr>`).join('') || '<tr><td colspan="6" class="faint">No uploads this month.</td></tr>'}</tbody></table></div>`;
+    $('#fin-month', box).onchange = (e) => { S.finMonth = e.target.value; render(); };
+    $$('[data-st]', box).forEach((s) => { s.onchange = async () => { try { await db.update('finoggin_uploads', { workspace_id: S.ws.id, video_key: s.dataset.st }, { status: s.value }); render(); } catch (e) { fail(e); } }; });
+    $$('[data-code]', box).forEach((inp) => { inp.onchange = async () => { try { await db.update('finoggin_uploads', { workspace_id: S.ws.id, video_key: inp.dataset.code }, { code: inp.value.trim() || null, code_status: inp.value.trim() ? 'Confirmed' : 'No match' }); toast('Code saved', 'success'); } catch (e) { fail(e); } }; });
+  }
+
+  // ------------------------------------------------------------------ settings
+  async function viewSettings(main) {
+    const tabs = [['workspace', 'Workspace and channels'], ['people', 'People and roles']].concat(S.access.app_owner ? [['workspaces', 'Workspaces']] : []);
+    if (!tabs.some(([k]) => k === S.settingsTab)) S.settingsTab = 'workspace';
+    main.innerHTML = topbar('Settings') + `<div class="seg" style="margin-bottom:16px;flex-wrap:wrap">${tabs.map(([k, l]) => `<button class="${S.settingsTab === k ? 'active' : ''}" data-st="${k}">${esc(l)}</button>`).join('')}</div><div id="set"></div>`;
+    $$('[data-st]', main).forEach((b) => { b.onclick = () => { S.settingsTab = b.dataset.st; render(); }; });
+    const box = $('#set', main);
+    if (S.settingsTab === 'workspace') return settingsWorkspace(box);
+    if (S.settingsTab === 'people') return settingsPeople(box);
+    return settingsWorkspaces(box);
+  }
+  function settingsWorkspace(box) {
+    box.innerHTML = `<div class="panel"><h3>Workspace</h3><div class="row2"><label class="field"><span>Name</span><input type="text" id="w-name" value="${esc(S.ws.name)}"></label>
+      <label class="field"><span>Approvals needed to move an idea to Preparation</span><select id="w-need">${sel([1, 2, 3, 4].map((n) => [n, n + ' approval' + (n > 1 ? 's' : '')]), S.ws.approvals_needed)}</select></label></div><button class="btn" id="w-save">Save</button></div>
+      <div class="topbar" style="margin:22px 0 10px"><h1 style="font-size:17px">Channels</h1><button class="btn primary" id="c-add">${svg('plus')}<span>Add channel</span></button></div>
+      <div class="list">${S.channels.map((c) => `<div class="item" style="cursor:default"><span class="dot-sw" style="background:${esc(c.color)}"></span><div class="main"><div class="title">${esc(c.name)} <span class="muted small">· prefix ${esc(c.prefix)}</span></div><div class="sub">Default editor: ${c.default_editor ? esc(name(c.default_editor)) : 'none'} · ${c.extras && c.extras.drive_folder_id ? 'Drive folder set' : 'no Drive folder'}${c.extras && c.extras.uploads_tracker ? ' · uploads tracker' : ''}</div></div><button class="btn small" data-ch="${c.id}">Edit</button></div>`).join('') || '<div class="empty">No channels yet.</div>'}</div>
+      <div class="faint small" style="margin-top:10px">Ideas sent to the pipeline get the channel's default editor as their planned editor. It's handed over when the video is marked ready to edit.</div>`;
+    $('#w-save', box).onclick = (e) => busy(e.currentTarget, async () => {
+      const rows = await db.update('workspaces', { id: S.ws.id }, { name: $('#w-name', box).value.trim() || S.ws.name, approvals_needed: Number($('#w-need', box).value) });
+      Object.assign(S.ws, rows[0] || {}); $('#ws-select').innerHTML = S.workspaces.map((w) => `<option value="${esc(w.id)}" ${w.id === S.ws.id ? 'selected' : ''}>${esc(w.name)}</option>`).join(''); toast('Saved', 'success');
+    });
+    $('#c-add', box).onclick = () => editChannel(null);
+    $$('[data-ch]', box).forEach((b) => { b.onclick = () => editChannel(S.channels.find((c) => c.id === b.dataset.ch)); });
+  }
+  function editChannel(c) {
+    c = c || { name: '', prefix: '', color: '#9b8ef7', extras: {} };
+    const m = modal({ title: c.id ? 'Edit ' + c.name : 'Add channel', narrow: true,
+      body: `<label class="field"><span>Name</span><input type="text" id="ch-name" value="${esc(c.name)}"></label>
+        <div class="row2"><label class="field"><span>Project code prefix</span><input type="text" id="ch-prefix" value="${esc(c.prefix)}" placeholder="J"></label><label class="field"><span>Colour</span><input type="color" id="ch-color" value="${esc(c.color)}" style="height:42px;width:100%;padding:4px;background:var(--surface-2);border:1px solid var(--border-strong);border-radius:10px"></label></div>
+        <label class="field"><span>Default editor</span><select id="ch-editor">${sel(memberOptions(null, 'No default'), c.default_editor || '')}</select></label>
+        <label class="field"><span>Drive folder for this channel's projects</span><input type="text" id="ch-drive" value="${esc(c.extras && c.extras.drive_folder_id ? 'https://drive.google.com/drive/folders/' + c.extras.drive_folder_id : '')}" placeholder="Paste the Drive folder link"></label>
+        <div class="faint small" style="margin:-8px 0 14px">New projects get a folder in here automatically, with Footage, Assets, QC and Completed inside.</div>
+        <label class="check"><input type="checkbox" id="ch-up" ${c.extras && c.extras.uploads_tracker ? 'checked' : ''}> Uploads tracker (Finoggin-style)</label>`,
+      foot: '<button class="btn primary" id="ch-save">Save</button>' });
+    $('#ch-save', m.root).onclick = (e) => busy(e.currentTarget, async () => {
+      const row = { name: $('#ch-name', m.root).value.trim(), prefix: $('#ch-prefix', m.root).value.trim().toUpperCase(), color: $('#ch-color', m.root).value,
+        default_editor: $('#ch-editor', m.root).value || null, extras: Object.assign({}, c.extras || {}, { uploads_tracker: $('#ch-up', m.root).checked, drive_folder_id: driveId($('#ch-drive', m.root).value) }) };
+      if (!row.name || !row.prefix) { toast('Give the channel a name and a prefix.', 'warning'); return; }
+      let chId = c.id;
+      if (c.id) await db.update('channels', { id: c.id }, row); else chId = (await db.insert('channels', Object.assign({ workspace_id: S.ws.id, sort: S.channels.length }, row))).id;
+      // Projects not yet recorded and with no planned editor pick up the new default.
+      if (row.default_editor) {
+        const waiting = S.projects.filter((p) => p.channel_id === chId && PRE_EDIT.includes(p.stage) && !p.planned_editor);
+        for (const p of waiting) await db.update('projects', { id: p.id }, { planned_editor: row.default_editor });
+      }
+      await loadAll(); m.close();
+    });
+  }
+  async function settingsPeople(box) {
+    const invites = await db.list('invites', { eq: { workspace_id: S.ws.id, accepted_at: null }, order: [['created_at', true]] });
+    const chanNames = (ids) => !ids ? 'All channels' : ids.map((i) => chan(i).name).join(', ') || 'No channels';
+    box.innerHTML = `<div class="panel scroll-x" style="padding:0"><table class="table"><thead><tr><th>Person</th><th>Role</th><th>Channels</th><th></th></tr></thead><tbody>
+      ${S.access.role === 'owner' ? `<tr><td>${who(uid())}<div class="faint small">${esc(S.me.email)}</div></td><td><span class="chip st-pending">Owner</span></td><td>All</td><td class="faint small">You can see every workspace</td></tr>` : ''}
+      ${S.members.map((mb) => `<tr><td>${who(mb.user_id)}<div class="faint small">${esc((prof(mb.user_id) || {}).email || '')}</div></td>
+        <td><select data-role="${mb.user_id}" style="width:auto" ${mb.user_id === uid() ? 'disabled' : ''}>${sel(['admin', 'production_manager', 'editor', 'member'].map((r) => [r, ROLE_LABEL[r]]), mb.role)}</select></td>
+        <td><button class="btn small" data-chs="${mb.user_id}">${esc(chanNames(mb.channel_ids))}</button></td>
+        <td>${mb.user_id === uid() ? '' : `<button class="btn small ghost danger" data-rm="${mb.user_id}">Remove</button>`}</td></tr>`).join('')}
+      </tbody></table></div>
+      ${invites.length ? `<div class="section-label">Invited, not signed in yet</div><div class="list">${invites.map((iv) => `<div class="item" style="cursor:default"><div class="main"><div class="title">${esc(iv.email)}</div><div class="sub">${esc(ROLE_LABEL[iv.role])} · ${esc(chanNames(iv.channel_ids))}</div></div><button class="btn small ghost danger" data-unv="${iv.id}">Cancel invite</button></div>`).join('')}</div>` : ''}
+      <div class="panel" style="margin-top:16px"><h3>Invite someone</h3><div class="row2"><label class="field"><span>Google account email</span><input type="email" id="iv-email" placeholder="name@gmail.com"></label>
+        <label class="field"><span>Role</span><select id="iv-role">${sel([['editor', 'Editor'], ['production_manager', 'Production manager'], ['member', 'Member'], ['admin', 'Admin']], 'editor')}</select></label></div>
+        <div class="field"><span style="display:block;font-size:12px;font-weight:700;color:var(--muted);margin-bottom:6px">Channels</span><label class="check" style="margin-right:14px"><input type="checkbox" id="iv-all" checked> All channels</label>${S.channels.map((c) => `<label class="check" style="margin-right:14px"><input type="checkbox" data-ivc="${c.id}"> ${esc(c.name)}</label>`).join('')}</div>
+        <button class="btn primary" id="iv-go">Send invite</button><div class="faint small" style="margin-top:8px">They get access the first time they sign in with this Google account.</div></div>
+      <div class="panel"><h3>What each role can do</h3><div class="meta-list"><div><span>Admin</span><span class="small" style="text-align:right">Everything in this workspace, including people and settings</span></div><div><span>Production manager</span><span class="small" style="text-align:right">Ideas, approvals, pipelines, assigning editors and reviewing edits</span></div><div><span>Editor</span><span class="small" style="text-align:right">Only their own edits, once they're ready to edit</span></div><div><span>Member</span><span class="small" style="text-align:right">Create and approve ideas, see projects</span></div></div></div>`;
+    $$('[data-role]', box).forEach((s) => { s.onchange = async () => { try { await db.update('workspace_members', { workspace_id: S.ws.id, user_id: s.dataset.role }, { role: s.value }); await loadAll(); toast('Role updated', 'success'); } catch (e) { fail(e); } }; });
+    $$('[data-rm]', box).forEach((b) => { b.onclick = async () => { if (!(await confirmBox('Remove ' + name(b.dataset.rm) + '?', 'They lose access to this workspace straight away.', 'Remove', true))) return; try { await db.remove('workspace_members', { workspace_id: S.ws.id, user_id: b.dataset.rm }); await loadAll(); render(); } catch (e) { fail(e); } }; });
+    $$('[data-unv]', box).forEach((b) => { b.onclick = async () => { try { await db.remove('invites', { id: b.dataset.unv }); render(); } catch (e) { fail(e); } }; });
+    $$('[data-chs]', box).forEach((b) => { b.onclick = () => {
+      const mb = S.members.find((x) => x.user_id === b.dataset.chs);
+      const m = modal({ title: 'Channels for ' + name(mb.user_id), narrow: true, body: `<label class="check" style="display:flex;margin-bottom:10px"><input type="checkbox" id="mc-all" ${!mb.channel_ids ? 'checked' : ''}> All channels</label>${S.channels.map((c) => `<label class="check" style="display:flex;margin-bottom:10px"><input type="checkbox" data-mc="${c.id}" ${mb.channel_ids && mb.channel_ids.includes(c.id) ? 'checked' : ''}> ${esc(c.name)}</label>`).join('')}`, foot: '<button class="btn primary" id="mc-save">Save</button>' });
+      $('#mc-save', m.root).onclick = (e) => busy(e.currentTarget, async () => {
+        const ids = $('#mc-all', m.root).checked ? null : $$('[data-mc]', m.root).filter((x) => x.checked).map((x) => x.dataset.mc);
+        await db.update('workspace_members', { workspace_id: S.ws.id, user_id: mb.user_id }, { channel_ids: ids }); await loadAll(); m.close();
+      });
+    }; });
+    $('#iv-go', box).onclick = (e) => busy(e.currentTarget, async () => {
+      const email = $('#iv-email', box).value.trim();
+      if (!/^\S+@\S+\.\S+$/.test(email)) { toast('Enter their Google account email.', 'warning'); return; }
+      const ids = $('#iv-all', box).checked ? null : $$('[data-ivc]', box).filter((x) => x.checked).map((x) => x.dataset.ivc);
+      await db.rpc('invite_member', { p_ws: S.ws.id, p_email: email, p_role: $('#iv-role', box).value, p_channels: ids });
+      await loadAll(); toast('Invite saved for ' + email, 'success'); render();
+    });
+  }
+  async function settingsWorkspaces(box) {
+    const all = await db.list('workspaces', { order: [['created_at', true]] });
+    box.innerHTML = `<div class="list">${all.map((w) => `<div class="item" style="cursor:default"><div class="main"><div class="title">${esc(w.name)}</div><div class="sub">${w.id === S.ws.id ? 'You\'re in this one' : 'You can open it as the app owner'}</div></div>${w.id === S.ws.id ? '' : `<button class="btn small" data-ow="${w.id}">Open</button>`}</div>`).join('')}</div>
+      <div class="panel" style="margin-top:16px"><h3>New workspace</h3><div class="row2"><label class="field"><span>Name</span><input type="text" id="nw-name" placeholder="Production work"></label><label class="field"><span>Admin's Google email</span><input type="email" id="nw-admin" placeholder="name@gmail.com"></label></div>
+        <button class="btn primary" id="nw-go">Create workspace</button><div class="faint small" style="margin-top:8px">The admin runs it: they add their own channels and people. You can always open it to help.</div></div>`;
+    $$('[data-ow]', box).forEach((b) => { b.onclick = () => openWorkspace(b.dataset.ow); });
+    $('#nw-go', box).onclick = (e) => busy(e.currentTarget, async () => {
+      const n = $('#nw-name', box).value.trim(); if (!n) { toast('Give the workspace a name.', 'warning'); return; }
+      const em = $('#nw-admin', box).value.trim() || null;
+      await db.rpc('create_workspace', { p_name: n, p_admin_email: em });
+      S.workspaces = await db.list('workspaces', { order: [['created_at', true]] });
+      $('#ws-select').innerHTML = S.workspaces.map((w) => `<option value="${esc(w.id)}" ${w.id === S.ws.id ? 'selected' : ''}>${esc(w.name)}</option>`).join('');
+      toast('Workspace created', 'success'); render();
+    });
+  }
+
+  window.addEventListener('keydown', (e) => { if (e.key === 'Escape') { const c = $$('.overlay [data-close]').pop(); if (c) c.click(); } });
+  boot();
 })();

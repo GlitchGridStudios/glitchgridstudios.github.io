@@ -4,38 +4,40 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#111216">
+  <meta name="robots" content="noindex">
+  <title>GlitchGrid</title>
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-  <meta name="robots" content="noindex">
-  <title>GlitchGrid</title>
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="icon" href="icons/favicon.png">
   <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
-  <link rel="stylesheet" href="styles.css?v=2">
-  <script src="config.js?v=2"></script>
-  <script src="https://accounts.google.com/gsi/client" async defer></script>
+  <link rel="stylesheet" href="styles.css?v=7">
+  <script src="config.js?v=7"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 </head>
 <body>
-  <div id="signin">
+  <div id="signin" class="hidden">
     <div class="box">
       <img src="icons/logo.png" alt="GlitchGrid">
-      <p>Project manager for the channel. Sign in with your Google account to continue.</p>
-      <div class="gbtn" id="gbtn"><div class="spinner"></div></div>
+      <p id="signin-text">Sign in with your Google account to continue.</p>
+      <a class="btn ghost hidden" id="apk-link-signin" style="margin-top:14px" target="_blank" rel="noopener">Get the Android app</a>
+      <button class="btn primary" id="google-btn" style="min-height:46px;padding:0 20px">Sign in with Google</button>
       <div class="err hidden" id="signin-err"></div>
     </div>
   </div>
-
+  <div id="boot" class="loading"><div class="spinner"></div></div>
   <div id="app" class="hidden">
     <aside class="sidebar">
       <img class="logo" src="icons/logo.png" alt="GlitchGrid">
-      <nav class="nav" id="nav"></nav>
-      <div class="me"><a class="btn small ghost hidden" id="apk-link" target="_blank" rel="noopener">Get the Android app</a><div id="me-email"></div><button class="btn small ghost" id="signout">Sign out</button></div>
+      <div class="ws-switch"><label for="ws-select">Workspace</label><select id="ws-select"></select></div>
+      <nav class="nav" id="nav" aria-label="Main"></nav>
+      <div class="me"><a class="btn small ghost hidden" id="apk-link" target="_blank" rel="noopener">Get the Android app</a><div id="me-name"></div><button class="btn small ghost" id="signout">Sign out</button></div>
     </aside>
     <main id="main"></main>
-    <nav class="bottomnav" id="bottomnav"></nav>
+    <nav class="bottomnav" id="bottomnav" aria-label="Main"></nav>
   </div>
   <div id="toasts"></div>
-  <script src="app.js?v=2"></script>
+  <script src="app.js?v=7"></script>
 </body>
 </html>

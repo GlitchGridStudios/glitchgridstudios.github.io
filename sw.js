@@ -1,7 +1,7 @@
 // GlitchGrid service worker: keeps the app shell available offline and loads fast.
-// Data always comes live from the backend; the app keeps its own last-synced copy.
-const CACHE = 'glitchgrid-v2';
-const SHELL = ['./', 'index.html', 'styles.css?v=2', 'app.js?v=2', 'config.js?v=2', 'manifest.webmanifest',
+// Data always comes live from Supabase (other origins are never cached here).
+const CACHE = 'glitchgrid-v3';
+const SHELL = ['./', 'index.html', 'styles.css?v=7', 'app.js?v=7', 'config.js?v=7', 'manifest.webmanifest',
   'icons/logo.png', 'icons/icon-192.png', 'icons/favicon.png'];
 
 self.addEventListener('install', (e) => {
@@ -15,7 +15,7 @@ self.addEventListener('activate', (e) => {
 
 self.addEventListener('fetch', (e) => {
   const url = new URL(e.request.url);
-  if (e.request.method !== 'GET' || url.origin !== location.origin) return; // backend + Google sign-in go straight to the network
+  if (e.request.method !== 'GET' || url.origin !== location.origin) return;
   // Network first (so updates appear straight away), cache as fallback when offline.
   e.respondWith(
     fetch(e.request).then((res) => {
