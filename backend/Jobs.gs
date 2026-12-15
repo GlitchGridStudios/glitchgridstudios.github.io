@@ -1,0 +1,289 @@
+/**
+ * GlitchGrid v3 — background jobs for the Supabase version of the app.
+ *
+ * Runs on a timer inside this Apps Script project (as you, so it can use your Drive and YouTube):
+ *  - Every minute: makes a Drive folder (with the usual subfolders) for each new project, and posts
+ *    Discord alerts for things that need someone (idea waiting for approval, feedback, handovers,
+ *    edits ready to review, adjustments, approvals).
+ *  - Every hour: syncs Finoggin uploads from YouTube into the Supabase uploads tracker, matching
+ *    each upload to its FNG code the same way as before.
+ *
+ * Setup (once): Project Settings → Script properties → add SUPABASE_SECRET (the "default" secret key
+ * from Supabase → Settings → API Keys). Then run setupJobs once.
+ */
+
+const SB = {
+  URL: 'https://umtqzbhbaubzkbbpfhik.supabase.co',
+  APP_URL: 'https://glitchgridstudios.github.io/',
+  // Discord alerts from this workspace go to the DISCORD_WEBHOOK_URL script property.
+  ALERT_WORKSPACE: 'a0000000-0000-4000-8000-000000000001',
+};
+
+// ---------------------------------------------------------------- Supabase REST
+function sbKey_() {
+  const k = props_().getProperty('SUPABASE_SECRET');
+  if (!k) throw new Error('Add the SUPABASE_SECRET script property first (Project Settings → Script properties).');
+  return k;
+}
+
+function sb_(method, path, body, prefer) {
+  const opts = {
+    method: method, muteHttpExceptions: true, contentType: 'application/json',
+    headers: { apikey: sbKey_(), Prefer: prefer || 'return=representation' },
+  };
+  if (body !== undefined) opts.payload = JSON.stringify(body);
+  const res = UrlFetchApp.fetch(SB.URL + '/rest/v1/' + path, opts);
+  const code = res.getResponseCode();
+  const text = res.getContentText();
+  if (code >= 300) throw new Error('Supabase ' + method + ' ' + path.split('?')[0] + ' failed (' + code + '): ' + text.slice(0, 300));
+  return text ? JSON.parse(text) : null;
+}
+const sbGet_ = function (path) { return sb_('get', path); };
+const enc_ = encodeURIComponent;
+
+// ---------------------------------------------------------------- triggers
+function setupJobs() {
+  ScriptApp.getProjectTriggers().forEach(function (t) {
+    if (['jobsEveryMinute', 'jobsFinogginHourly'].indexOf(t.getHandlerFunction()) >= 0) ScriptApp.deleteTrigger(t);
+  });
+  ScriptApp.newTrigger('jobsEveryMinute').timeBased().everyMinutes(1).create();
+  ScriptApp.newTrigger('jobsFinogginHourly').timeBased().everyHours(1).create();
+  const out = jobsEveryMinute();
+  Logger.log('Jobs set up. First run: ' + JSON.stringify(out));
+  return out;
+}
+
+function jobsEveryMinute() {
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(5000)) return { skipped: 'busy' };
+  try {
+    const out = {};
+    try { out.folders = jobFolders_(); } catch (e) { console.error('folders: ' + e); out.foldersError = String(e); }
+    try { out.alerts = jobAlerts_(); } catch (e) { console.error('alerts: ' + e); out.alertsError = String(e); }
+    try { out.pdfs = jobPaymentPdfs_(); } catch (e) { console.error('pdfs: ' + e); out.pdfsError = String(e); }
+    try { out.finSync = jobFinogginRequested_(); } catch (e) { console.error('fin sync: ' + e); out.finSyncError = String(e); }
+    return out;
+  } finally { lock.releaseLock(); }
+}
+
+// ---------------------------------------------------------------- Drive folders
+// A project with no folder yet gets one inside its channel's Drive folder: "CODE - Title" with the
+// usual subfolders. A folder that already exists for that code (made by the desktop app) is reused.
+// Shorts use their video's folder.
+function jobFolders_() {
+  const projects = sbGet_('projects?select=id,workspace_id,channel_id,code,title,parent_id&archived=eq.false&drive_folder_id=is.null&order=code.asc&limit=25');
+  if (!projects.length) return 0;
+  const chanIds = Array.from(new Set(projects.map(function (p) { return p.channel_id; })));
+  const channels = {};
+  sbGet_('channels?select=id,name,extras&id=in.(' + chanIds.join(',') + ')').forEach(function (c) { channels[c.id] = c; });
+  let done = 0;
+  projects.forEach(function (p) {
+    try {
+      let folderId = null;
+      if (p.parent_id) {
+        const parent = sbGet_('projects?select=drive_folder_id&id=eq.' + p.parent_id)[0];
+        folderId = parent && parent.drive_folder_id;
+        if (!folderId) return;             // the video's folder is made first
+      } else {
+        const ch = channels[p.channel_id];
+        const root = ch && ch.extras && finDriveId_(ch.extras.drive_folder_id || '');
+        if (!root) return;                 // channel has no Drive folder set: skip
+        const found = childByPrefix_(root, p.code + ' -') || childByPrefix_(root, p.code + ' ');
+        folderId = found ? found.id : createFolder_(p.code + ' - ' + (p.title || 'Untitled').trim(), root);
+        CONFIG.projectSubfolders.forEach(function (sub) { if (!childByName_(folderId, sub)) createFolder_(sub, folderId); });
+      }
+      sb_('patch', 'projects?id=eq.' + p.id, { drive_folder_id: folderId, drive_folder_url: folderUrl_(folderId) }, 'return=minimal');
+      done++;
+    } catch (e) { console.error('folder for ' + p.code + ': ' + e); }
+  });
+  return done;
+}
+
+// ---------------------------------------------------------------- Discord alerts
+function jobAlerts_() {
+  const webhook = props_().getProperty('DISCORD_WEBHOOK_URL');
+  const last = Number(props_().getProperty('SB_LAST_ACTIVITY') || 0);
+  if (!last) {                             // first run: start from now, don't replay history
+    const top = sbGet_('activity?select=id&order=id.desc&limit=1')[0];
+    props_().setProperty('SB_LAST_ACTIVITY', String(top ? top.id : 1));
+    return 0;
+  }
+  const rows = sbGet_('activity?select=*&id=gt.' + last + '&workspace_id=eq.' + SB.ALERT_WORKSPACE + '&order=id.asc&limit=50');
+  if (!rows.length) {
+    const top = sbGet_('activity?select=id&id=gt.' + last + '&order=id.desc&limit=1')[0];   // other workspaces: move past them
+    if (top) props_().setProperty('SB_LAST_ACTIVITY', String(top.id));
+    return 0;
+  }
+  const ideaIds = uniq_(rows.map(function (r) { return r.idea_id; }));
+  const projIds = uniq_(rows.map(function (r) { return r.project_id; }));
+  const people = uniq_(rows.map(function (r) { return r.actor; }).concat(rows.map(function (r) { return r.detail && r.detail.editor; })));
+  const ideas = byId_(ideaIds.length ? sbGet_('ideas?select=id,title,channel_id,approval_status&id=in.(' + ideaIds.join(',') + ')') : []);
+  const projects = byId_(projIds.length ? sbGet_('projects?select=id,code,title,channel_id,assigned_editor&id=in.(' + projIds.join(',') + ')') : []);
+  const profiles = byId_(people.length ? sbGet_('profiles?select=id,display_name,email&id=in.(' + people.join(',') + ')') : []);
+  const channels = byId_(sbGet_('channels?select=id,name&workspace_id=eq.' + SB.ALERT_WORKSPACE));
+  const who = function (id) { const p = profiles[id]; return p ? (p.display_name || p.email) : 'Someone'; };
+  const lines = [];
+  rows.forEach(function (r) {
+    const i = ideas[r.idea_id], p = projects[r.project_id], d = r.detail || {};
+    const ch = function (x) { return x && channels[x.channel_id] ? ' (' + channels[x.channel_id].name + ')' : ''; };
+    const pName = p ? '**' + p.code + '** ' + p.title : '';
+    let t = null;
+    if (r.action === 'moved' && d.to === 'pending' && i) t = '💡 **' + i.title + '**' + ch(i) + ' is waiting for approval.';
+    else if (r.action === 'moved' && d.from === 'pending' && d.to === 'prep' && i && i.approval_status === 'double') t = '✅ **' + i.title + '** is double approved and moved to Preparation.';
+    else if (r.action === 'feedback' && i) t = '💬 ' + who(r.actor) + ' left feedback on **' + i.title + '**.';
+    else if (r.action === 'replied to feedback' && i) t = '↩️ ' + who(r.actor) + ' updated **' + i.title + '** after feedback. It\'s back in Pending approval.';
+    else if (r.action === 'sent to pipeline' && p) t = '🎬 ' + pName + ' was sent to the' + ch(p).replace(/[()]/g, '') + ' pipeline.';
+    else if (r.action === 'handed to editor' && p) t = '✂️ ' + pName + ' is ready to edit and was handed to ' + who(d.editor) + '.';
+    else if (r.action === 'pending_review' && p) t = '👀 ' + pName + ' is ready to review (submitted by ' + who(r.actor) + ').';
+    else if (r.action === 'requested adjustments' && p) t = '🔧 Adjustments were requested on ' + pName + '.';
+    else if (r.action === 'approved edit' && p) t = '🎉 The edit for ' + pName + ' was approved.';
+    if (t) lines.push(t);
+  });
+  if (webhook && lines.length) {
+    const chunks = [];
+    let cur = '';
+    lines.forEach(function (l) { if ((cur + '\n' + l).length > 1800) { chunks.push(cur); cur = l; } else cur = cur ? cur + '\n' + l : l; });
+    if (cur) chunks.push(cur);
+    chunks.forEach(function (c, k) {
+      const content = c + (k === chunks.length - 1 ? '\n<' + SB.APP_URL + '>' : '');
+      UrlFetchApp.fetch(webhook, { method: 'post', contentType: 'application/json', payload: JSON.stringify({ username: 'GlitchGrid', content: content }), muteHttpExceptions: true });
+    });
+  }
+  props_().setProperty('SB_LAST_ACTIVITY', String(rows[rows.length - 1].id));
+  return lines.length;
+}
+function uniq_(a) { return Array.from(new Set(a.filter(Boolean))); }
+function byId_(rows) { const o = {}; rows.forEach(function (r) { o[r.id] = r; }); return o; }
+
+// ---------------------------------------------------------------- Finoggin uploads → Supabase
+// Uses the same YouTube fetch, Drive scan and code matching as the Sheets version (Finoggin.gs).
+function jobsFinogginHourly() {
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(20000)) return { skipped: 'busy' };
+  try {
+    const out = [];
+    sbGet_('finoggin_settings?select=*').forEach(function (row) {
+      try { out.push(finSyncSupabase_(row)); } catch (e) { console.error('finoggin ' + row.workspace_id + ': ' + e); out.push({ error: String(e) }); }
+    });
+    return out;
+  } finally { lock.releaseLock(); }
+}
+
+function finSyncSupabase_(row) {
+  const st = row.settings || {};
+  const handle = String(st.channel_handle || '').trim();
+  const s = {
+    channel: /^https?:/.test(handle) ? handle : 'https://www.youtube.com/' + (handle.charAt(0) === '@' ? handle : '@' + handle),
+    driveFolderId: finDriveId_(st.drive_folder_id || ''),
+    codePrefix: String(st.code_prefix || 'FNG').toUpperCase(),
+    videoRate: finNum_(st.rate_video, 25), shortRate: finNum_(st.rate_short, 5),
+    trackFrom: String(st.track_from || todayIso_()),
+  };
+  const ws = row.workspace_id;
+  const uploads = finFetchUploads_(s);
+  const codes = finScanCodes_(s);
+  const paid = {};
+  sbGet_('finoggin_months?select=month,paid&workspace_id=eq.' + ws).forEach(function (m) { if (m.paid) paid[m.month] = true; });
+  const entries = sbGet_('finoggin_uploads?select=*&workspace_id=eq.' + ws).map(function (r) {
+    return { key: r.video_key, liveDate: r.live_date || '', type: r.kind || 'Video', title: r.title || '', code: r.code || '',
+      codeStatus: r.code_status || '', status: r.status === FIN.REMOVED ? FIN.REMOVED : FIN.COUNTED, amount: Number(r.amount || 0),
+      source: r.source === 'Manual' ? 'Manual' : 'YouTube', seconds: Number(r.length_s || 0), link: r.link || '', addedOn: r.added_on || '',
+      notes: r.notes || '', publishedAt: '', _orig: r };
+  });
+  const existing = {};
+  entries.forEach(function (e) { existing[e.key] = e; });
+  const today = todayIso_();
+  let added = 0;
+  uploads.forEach(function (up) {
+    const cur = existing[up.id];
+    if (cur) { cur.publishedAt = up.publishedAt; cur.title = up.title || cur.title; if (up.seconds) cur.seconds = up.seconds; return; }
+    const type = finTypeFor_(up.seconds);
+    const e = { key: up.id, liveDate: up.liveDate, type: type, title: up.title, code: '', codeStatus: '', status: FIN.COUNTED,
+      amount: finRate_(s, type), source: 'YouTube', seconds: up.seconds, link: up.link, addedOn: today, notes: '', publishedAt: up.publishedAt };
+    if (paid[finEntryMonth_(e)]) e.notes = 'Went live after this month was marked paid';
+    entries.push(e); existing[e.key] = e; added++;
+  });
+  // Re-match codes only in months that aren't marked paid.
+  const open = entries.filter(function (e) { return !paid[finEntryMonth_(e)]; });
+  const rematched = Object.keys(codes).length ? finRematch_(open, codes) : 0;
+  const rows = entries.filter(function (e) {
+    const o = e._orig;
+    return !o || o.title !== e.title || (o.code || '') !== (e.code || '') || (o.code_status || '') !== (e.codeStatus || '') || Number(o.length_s || 0) !== Math.round(e.seconds || 0);
+  }).map(function (e) {
+    return { workspace_id: ws, video_key: e.key, live_date: e.liveDate || null, month: finEntryMonth_(e) || null, kind: e.type, title: e.title,
+      code: e.code || null, code_status: e.codeStatus || null, status: e.status, amount: e.amount, source: e.source,
+      length_s: Math.round(e.seconds || 0) || null, link: e.link || null, added_on: e.addedOn || null, notes: e.notes || null };
+  });
+  for (let i = 0; i < rows.length; i += 200) {
+    sb_('post', 'finoggin_uploads?on_conflict=workspace_id,video_key', rows.slice(i, i + 200), 'resolution=merge-duplicates,return=minimal');
+  }
+  // The app's code picker lists the FNG folders; also note when this sync ran.
+  const codeList = Object.keys(codes).sort(function (a, b) { return b.localeCompare(a, undefined, { numeric: true }); }).map(function (k) {
+    const ex = codes[k].exports || [];
+    const withLen = ex.filter(function (x) { return x.seconds; })[0];
+    return { code: k, seconds: withLen ? Math.round(withLen.seconds) : null, exports: ex.length };
+  });
+  const fresh = (sbGet_('finoggin_settings?select=settings&workspace_id=eq.' + ws)[0] || {}).settings || {};
+  fresh.last_sync = new Date().toISOString();
+  delete fresh.sync_requested;
+  if (codeList.length || !fresh.codes) fresh.codes = codeList;
+  sb_('patch', 'finoggin_settings?workspace_id=eq.' + ws, { settings: fresh }, 'return=minimal');
+  return { workspace: ws, uploadsSeen: uploads.length, added: added, rematched: rematched, saved: rows.length, codesFound: Object.keys(codes).length };
+}
+
+// "Sync" pressed in the app: run that workspace's Finoggin sync now instead of waiting for the hour.
+function jobFinogginRequested_() {
+  const rows = sbGet_('finoggin_settings?select=*&settings->>sync_requested=not.is.null');
+  return rows.map(function (row) {
+    try { return finSyncSupabase_(row); }
+    catch (e) {
+      const st = row.settings || {}; delete st.sync_requested; st.last_sync_error = String(e).slice(0, 300);
+      sb_('patch', 'finoggin_settings?workspace_id=eq.' + row.workspace_id, { settings: st }, 'return=minimal');
+      return { error: String(e) };
+    }
+  });
+}
+
+// ---------------------------------------------------------------- payment PDFs → Drive
+// A finalised payment's PDF is kept in Supabase Storage. If the workspace has a payment PDFs
+// Drive folder (Payments → Rates and PDFs), a copy goes there too.
+function jobPaymentPdfs_() {
+  const pays = sbGet_('payments?select=id,workspace_id,period,paid_on,pdf_path&pdf_path=not.is.null&drive_file_id=is.null&order=created_at.asc&limit=5');
+  if (!pays.length) return 0;
+  const wsIds = uniq_(pays.map(function (p) { return p.workspace_id; }));
+  const folders = {};
+  sbGet_('workspaces?select=id,settings&id=in.(' + wsIds.join(',') + ')').forEach(function (w) {
+    folders[w.id] = w.settings && w.settings.payments && w.settings.payments.pdf_folder_id;
+  });
+  let done = 0;
+  pays.forEach(function (p) {
+    const folder = folders[p.workspace_id];
+    if (!folder) return;
+    try {
+      const res = UrlFetchApp.fetch(SB.URL + '/storage/v1/object/files/' + p.pdf_path.split('/').map(enc_).join('/'),
+        { headers: { apikey: sbKey_() }, muteHttpExceptions: true });
+      if (res.getResponseCode() >= 300) throw new Error('download failed (' + res.getResponseCode() + '): ' + res.getContentText().slice(0, 200));
+      const blob = res.getBlob().setName('GlitchGrid_' + p.period + '_Payment_' + (p.paid_on || todayIso_()) + '.pdf').setContentType('application/pdf');
+      const file = DriveApp.getFolderById(folder).createFile(blob);
+      sb_('patch', 'payments?id=eq.' + p.id, { drive_file_id: file.getId(), drive_url: file.getUrl() }, 'return=minimal');
+      done++;
+    } catch (e) { console.error('payment pdf ' + p.period + ': ' + e); }
+  });
+  return done;
+}
+
+// Run this from the editor to check everything is connected (writes nothing).
+function testJobs() {
+  const out = {
+    supabase: sbGet_('workspaces?select=name').map(function (w) { return w.name; }),
+    projectsWithoutFolder: sbGet_('projects?select=code&archived=eq.false&drive_folder_id=is.null').map(function (p) { return p.code; }),
+    discordWebhookSet: !!props_().getProperty('DISCORD_WEBHOOK_URL'),
+    storage: (function () {
+      const r = UrlFetchApp.fetch(SB.URL + '/storage/v1/bucket/files', { headers: { apikey: sbKey_() }, muteHttpExceptions: true });
+      return r.getResponseCode() + ' ' + r.getContentText().slice(0, 120);
+    })(),
+    paymentPdfsWaiting: sbGet_('payments?select=period&pdf_path=not.is.null&drive_file_id=is.null').map(function (p) { return p.period; }),
+  };
+  Logger.log(JSON.stringify(out, null, 2));
+  return out;
+}
