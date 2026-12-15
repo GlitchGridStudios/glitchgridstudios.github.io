@@ -117,7 +117,7 @@ function jobAlerts_() {
   }
   const ideaIds = uniq_(rows.map(function (r) { return r.idea_id; }));
   const projIds = uniq_(rows.map(function (r) { return r.project_id; }));
-  const people = uniq_(rows.map(function (r) { return r.actor; }).concat(rows.map(function (r) { return r.detail && r.detail.editor; })));
+  const people = uniq_(rows.map(function (r) { return r.actor; }).concat(rows.map(function (r) { return r.detail && r.detail.editor; }), rows.map(function (r) { return r.detail && r.detail.assignee; })));
   const ideas = byId_(ideaIds.length ? sbGet_('ideas?select=id,title,channel_id,approval_status&id=in.(' + ideaIds.join(',') + ')') : []);
   const projects = byId_(projIds.length ? sbGet_('projects?select=id,code,title,channel_id,assigned_editor&id=in.(' + projIds.join(',') + ')') : []);
   const profiles = byId_(people.length ? sbGet_('profiles?select=id,display_name,email&id=in.(' + people.join(',') + ')') : []);
@@ -138,6 +138,15 @@ function jobAlerts_() {
     else if (r.action === 'pending_review' && p) t = '👀 ' + pName + ' is ready to review (submitted by ' + who(r.actor) + ').';
     else if (r.action === 'requested adjustments' && p) t = '🔧 Adjustments were requested on ' + pName + '.';
     else if (r.action === 'approved edit' && p) t = '🎉 The edit for ' + pName + ' was approved.';
+    else if (r.action.indexOf('task ') === 0) {
+      const ty = d.type || 'task', on = pName ? ' for ' + pName : (d.task ? ' "' + d.task + '"' : '');
+      if (r.action === 'task created') t = '📌 New ' + ty + ' task' + on + (d.assignee ? ', given to ' + who(d.assignee) : ', not given to anyone yet') + '.';
+      else if (r.action === 'task submitted') t = '👀 The ' + ty + on + ' is ready to review (from ' + who(r.actor) + ').';
+      else if (r.action === 'task changes') t = '🔧 Changes were asked for on the ' + ty + on + '.';
+      else if (r.action === 'task done') t = '✅ The ' + ty + on + ' is done.';
+    }
+    else if (r.action === 'automation alert') t = '⚡ ' + (d.message || d.auto || 'Automation') + (d.code ? ' · **' + d.code + '** ' + (d.title || '') : '') + (d.task ? ' · ' + d.task : '');
+    else if (r.action === 'uploaded' && p) t = '🔴 ' + pName + ' is live' + (d.url ? ': <' + d.url + '>' : '.');
     if (t) lines.push(t);
   });
   if (webhook && lines.length) {
