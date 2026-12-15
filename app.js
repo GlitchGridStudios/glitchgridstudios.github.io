@@ -14,7 +14,11 @@
   const STATUS_LABEL = { none: 'No approval', pending: 'Pending approval', single: 'Single approved', double: 'Double approved', feedback: 'Feedback provided' };
   const EDIT_LABEL = { not_started: 'Not started', in_progress: 'In progress', pending_review: 'Pending review', adjustments: 'Adjustments', complete: 'Complete' };
   const ROLE_LABEL = { owner: 'Owner', admin: 'Admin', production_manager: 'Production manager', editor: 'Editor', member: 'Member' };
-  const BRIEF = [['idea', 'Idea'], ['draft_package', 'Draft package'], ['recording_notes', 'Recording notes'], ['inspiration', 'Inspiration']];
+  // The idea brief. Each workspace can change this template in Settings → Layout.
+  const DEFAULT_BRIEF = [{ key: 'idea', label: 'Idea', type: 'long' }, { key: 'draft_package', label: 'Draft package', type: 'long' },
+    { key: 'recording_notes', label: 'Recording notes', type: 'long' }, { key: 'inspiration', label: 'Inspiration', type: 'long' }];
+  const FIELD_TYPES = [['long', 'Long text'], ['text', 'Short text'], ['link', 'Link'], ['images', 'Images']];
+  const OPTIONAL_STAGES = ['Awaiting Footage', 'QC', 'Revisions', 'Scheduled'];   // stages a workspace can switch off
 
   const S = {
     user: null, me: null, workspaces: [], ws: null, access: null,
@@ -47,6 +51,149 @@
   const inChannel = (row) => S.channel === 'all' || row.channel_id === S.channel;
   const driveId = (t) => { t = String(t || '').trim(); const m = t.match(/\/folders\/([\w-]{10,})/) || t.match(/[?&]id=([\w-]{10,})/); return m ? m[1] : (/^[\w-]{10,}$/.test(t) ? t : null); };
   const needVotes = () => (S.ws && S.ws.approvals_needed) || 2;
+  // Workspace layout (Settings → Layout). Empty settings mean the main GlitchGrid layout.
+  const wsSet = () => (S.ws && S.ws.settings) || {};
+  const L = () => wsSet().layout || {};
+  const tabOn = (id) => !(L().tabs && L().tabs[id] && L().tabs[id].on === false);
+  const tabLabel = (id, def) => (L().tabs && L().tabs[id] && L().tabs[id].label) || def;
+  const stLabel = (st) => (L().stages && L().stages[st]) || st;
+  const stageOff = (st) => (L().hidden_stages || []).includes(st);
+  const ideaCols = () => IDEA_COLS.map(([k, l]) => [k, (L().idea_cols && L().idea_cols[k]) || l]);
+  const colName = (k) => k === 'sent' ? 'Pipeline' : ((ideaCols().find((c) => c[0] === k) || [])[1] || k);
+  const briefTpl = () => { const t = wsSet().brief_template; return Array.isArray(t) && t.length ? t : DEFAULT_BRIEF; };
+  const payRates = () => Object.assign({ video_plus_short: 31, extra_short: 8, short_only: 8 }, wsSet().payments || {});
+  const monthName = (m) => new Date(m + '-01T12:00:00').toLocaleDateString('en-GB', { month: 'long', year: 'numeric' });
+  const shiftMonth = (m, step) => { const [y, mo] = m.split('-').map(Number); const i = y * 12 + (mo - 1) + step; return `${Math.floor(i / 12)}-${String(i % 12 + 1).padStart(2, '0')}`; };
+  const uuid = () => (crypto.randomUUID ? crypto.randomUUID() : 'x' + Date.now().toString(36) + Math.random().toString(36).slice(2));
+  async function saveWsSettings(patch, wsId) {
+    const w = S.workspaces.find((x) => x.id === (wsId || S.ws.id));
+    const settings = Object.assign({}, (w && w.settings) || {}, patch);
+    const rows = await db.update('workspaces', { id: w.id }, { settings });
+    Object.assign(w, rows[0] || { settings });
+  }
+
+  // ------------------------------------------------------------------ files (images in briefs and comments, payment PDFs)
+  // Private bucket "files"; every path starts with the workspace id.
+  const urlCache = {};
+  async function uploadFile(file, folder, name) {
+    if (file.size > 25 * 1024 * 1024) throw new Error('That file is over 25 MB.');
+    const ext = (name || file.name || '').split('.').pop().toLowerCase().replace(/[^a-z0-9]/g, '') || (file.type.split('/')[1] || 'bin');
+    const path = `${S.ws.id}/${folder}/${name || uuid() + '.' + ext}`;
+    if (TEST) {
+      const data = await new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(r.result); r.onerror = rej; r.readAsDataURL(file); });
+      await db.call({ op: 'upload', path, data });
+    } else {
+      const { error } = await sb.storage.from('files').upload(path, file, { contentType: file.type || undefined, upsert: !!name });
+      if (error) throw error;
+    }
+    return path;
+  }
+  async function fileUrls(paths) {
+    const now = Date.now();
+    const need = Array.from(new Set(paths)).filter((p) => !urlCache[p] || urlCache[p].until < now);
+    if (need.length) {
+      if (TEST) { const r = await db.call({ op: 'signed', paths: need }); need.forEach((p) => { urlCache[p] = { url: r[p], until: now + 3e6 }; }); }
+      else {
+        const { data, error } = await sb.storage.from('files').createSignedUrls(need, 3600);
+        if (error) throw error;
+        (data || []).forEach((d) => { if (d.signedUrl) urlCache[d.path] = { url: d.signedUrl, until: now + 3e6 }; });
+      }
+    }
+    return Object.fromEntries(paths.map((p) => [p, urlCache[p] && urlCache[p].url]));
+  }
+  async function fileLink(path, download) {
+    if (TEST) return (await fileUrls([path]))[path];
+    const { data, error } = await sb.storage.from('files').createSignedUrl(path, 600, download ? { download } : undefined);
+    if (error) throw error;
+    return data.signedUrl;
+  }
+  async function listFiles(prefix) {   // every file under a folder, at any depth
+    if (TEST) return db.call({ op: 'lsfiles', prefix });
+    const out = [];
+    const walk = async (dir) => {
+      const { data, error } = await sb.storage.from('files').list(dir, { limit: 1000 });
+      if (error) throw error;
+      for (const f of data || []) { if (f.id) out.push(dir + '/' + f.name); else await walk(dir + '/' + f.name); }
+    };
+    await walk(prefix);
+    return out;
+  }
+  async function removeFiles(paths) {
+    for (let i = 0; i < paths.length; i += 100) {
+      const part = paths.slice(i, i + 100);
+      if (TEST) await db.call({ op: 'rmfiles', paths: part });
+      else { const { error } = await sb.storage.from('files').remove(part); if (error) throw error; }
+    }
+  }
+  // Fill in <img data-gg="path"> once their links are ready; clicking one opens it large.
+  async function hydrate(root) {
+    const imgs = $$('img[data-gg]:not([src])', root);
+    if (!imgs.length) return;
+    try {
+      const urls = await fileUrls(imgs.map((i) => i.dataset.gg));
+      imgs.forEach((i) => { if (urls[i.dataset.gg]) i.src = urls[i.dataset.gg]; else i.alt = 'Image unavailable'; });
+    } catch (e) { console.warn(e); }
+    imgs.forEach((i) => { i.onclick = (e) => { e.stopPropagation(); if (i.src) lightbox(i.src); }; });
+  }
+  function lightbox(src) {
+    const ov = document.createElement('div');
+    ov.className = 'overlay lightbox';
+    ov.innerHTML = `<img src="${esc(src)}" alt=""><button class="btn icon" aria-label="Close">${svg('x')}</button>`;
+    ov.onclick = () => ov.remove();
+    document.body.appendChild(ov);
+  }
+  // Text with clickable links and inline images: ![image](gg:<path>).
+  const IMG_TOKEN = /!\[[^\]]*\]\(gg:([^)\s]+)\)/g;
+  function linkify(escaped) {
+    return escaped.replace(/\bhttps?:\/\/[^\s<]+/g, (u) => {
+      const trail = (u.match(/[.,!?;:)\]]+$/) || [''])[0];
+      const url = trail ? u.slice(0, -trail.length) : u;
+      const yt = /youtu\.?be/.test(url);
+      return `<a href="${url}" target="_blank" rel="noopener">${yt ? '▶ ' : ''}${url.replace(/^https?:\/\/(www\.)?/, '').slice(0, 60)}${url.length > 68 ? '…' : ''}</a>${trail}`;
+    });
+  }
+  function rich(text) {
+    const out = []; let last = 0; const s = String(text == null ? '' : text);
+    s.replace(IMG_TOKEN, (m, p, at) => { out.push(linkify(esc(s.slice(last, at)))); out.push(`<img class="rimg" data-gg="${esc(p)}" alt="">`); last = at + m.length; return m; });
+    out.push(linkify(esc(s.slice(last))));
+    return out.join('').replace(/(<img[^>]*>)\n/g, '$1');
+  }
+  const imgPaths = (v) => String(v || '').split(/\s+/).filter(Boolean);
+  // Pick files with the system picker.
+  function pickFiles(multiple, accept) {
+    return new Promise((res) => {
+      const inp = document.createElement('input'); inp.type = 'file'; inp.accept = accept || 'image/*'; inp.multiple = !!multiple;
+      inp.onchange = () => res(Array.from(inp.files || [])); inp.click();
+    });
+  }
+  async function uploadImages(files) {
+    const imgs = files.filter((f) => /^image\//.test(f.type));
+    if (!imgs.length) return [];
+    toast(imgs.length > 1 ? `Uploading ${imgs.length} images…` : 'Uploading image…');
+    const out = [];
+    for (const f of imgs) out.push(await uploadFile(f, 'media'));
+    return out;
+  }
+  // Paste, drop or pick images into a text box; each becomes an image line in the text.
+  function imageBox(ta) {
+    const insert = (paths) => {
+      if (!paths.length) return;
+      const add = paths.map((p) => `![image](gg:${p})`).join('\n');
+      const pre = ta.value.slice(0, ta.selectionStart);
+      ta.setRangeText((pre && !pre.endsWith('\n') ? '\n' : '') + add + '\n', ta.selectionStart, ta.selectionEnd, 'end');
+      ta.dispatchEvent(new Event('input'));
+    };
+    // Thumbnails of the images in the text, under the box.
+    const prev = ta.parentElement && $('.ta-preview', ta.parentElement);
+    const showPrev = () => { if (!prev) return; const ps = Array.from(ta.value.matchAll(IMG_TOKEN)).map((m) => m[1]); prev.innerHTML = ps.map((p) => `<img data-gg="${esc(p)}" alt="">`).join(''); hydrate(prev); };
+    if (prev) { let t = null; ta.addEventListener('input', () => { clearTimeout(t); t = setTimeout(showPrev, 300); }); showPrev(); }
+    const handle = async (files) => { try { insert(await uploadImages(files)); } catch (e) { fail(e); } };
+    ta.addEventListener('paste', (e) => { const files = Array.from((e.clipboardData && e.clipboardData.files) || []); if (files.some((f) => /^image\//.test(f.type))) { e.preventDefault(); handle(files); } });
+    ta.addEventListener('dragover', (e) => { if (e.dataTransfer && Array.from(e.dataTransfer.types).includes('Files')) { e.preventDefault(); ta.classList.add('drop'); } });
+    ta.addEventListener('dragleave', () => ta.classList.remove('drop'));
+    ta.addEventListener('drop', (e) => { ta.classList.remove('drop'); const files = Array.from((e.dataTransfer && e.dataTransfer.files) || []); if (files.length) { e.preventDefault(); handle(files); } });
+    return { pick: async () => handle(await pickFiles(true)) };
+  }
 
   function toast(msg, kind) {
     const t = document.createElement('div');
@@ -113,6 +260,10 @@
     settings: '<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1 7 17M17 7l2.1-2.1"/>',
     more: '<circle cx="5" cy="12" r="1.5"/><circle cx="12" cy="12" r="1.5"/><circle cx="19" cy="12" r="1.5"/>',
     plus: '<path d="M12 5v14M5 12h14"/>', folder: '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>',
+    edit: '<path d="M4 20h4L19 9l-4-4L4 16z"/><path d="m13.5 6.5 4 4"/>', image: '<rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="2"/><path d="m21 17-5-5-9 8"/>',
+    pdf: '<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5M9 13h6M9 17h4"/>', trash: '<path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/>',
+    left: '<path d="m15 18-6-6 6-6"/>', right: '<path d="m9 18 6-6-6-6"/>', sync: '<path d="M21 12a9 9 0 0 1-15.5 6.2L3 16M3 12a9 9 0 0 1 15.5-6.2L21 8M21 3v5h-5M3 21v-5h5"/>',
+    up: '<path d="m18 15-6-6-6 6"/>', down: '<path d="m6 9 6 6 6-6"/>', link: '<path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/>',
     x: '<path d="M18 6 6 18M6 6l12 12"/>', check: '<path d="m5 12 5 5L20 7"/>', refresh: '<path d="M21 12a9 9 0 1 1-3-6.7L21 8M21 3v5h-5"/>',
   };
   const svg = (k) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICON[k] || ''}</svg>`;
@@ -128,7 +279,9 @@
     { id: 'finoggin', label: 'Finoggin', show: () => can('finoggin_view') && S.channels.some((c) => c.extras && c.extras.uploads_tracker) },
     { id: 'settings', label: 'Settings', show: () => isAdmin() },
   ];
-  const visibleViews = () => VIEWS.filter((v) => v.show());
+  const visibleViews = () => VIEWS.filter((v) => v.show() && (v.id === 'settings' || tabOn(v.id)))
+    .map((v) => Object.assign({}, v, { label: v.id === 'settings' ? v.label : tabLabel(v.id, v.label) }));
+  const viewTitle = (id, def) => tabLabel(id, def);
 
   // ------------------------------------------------------------------ boot and sign-in
   function extras() {
@@ -325,12 +478,13 @@
       <span class="t">${esc(i.title)}</span>
       <span class="chips">${chanChip(i.channel_id)}<span class="chip lg">${esc(i.format)}</span>${stChip(i.approval_status)}</span>
       <span class="foot">${i.created_by ? who(i.created_by, ' ') : '<span></span>'}<span>${i.board_column === 'pending' ? votesOf(i.id) + ' of ' + needVotes() + ' approvals' : (i.project_id ? 'Paused project' : '')}</span></span></button>`;
-    const counts = Object.fromEntries(IDEA_COLS.map(([k]) => [k, ideas.filter((i) => i.board_column === k).length]));
-    if (!S.ideaColPicked && !counts[S.ideaCol]) { const firstFull = IDEA_COLS.find(([k]) => counts[k]); if (firstFull) S.ideaCol = firstFull[0]; }
-    main.innerHTML = topbar('Ideation', can('ideas_create') ? `<button class="btn primary" id="new-idea">${svg('plus')}<span>New idea</span></button>` : '')
+    const COLS = ideaCols();
+    const counts = Object.fromEntries(COLS.map(([k]) => [k, ideas.filter((i) => i.board_column === k).length]));
+    if (!S.ideaColPicked && !counts[S.ideaCol]) { const firstFull = COLS.find(([k]) => counts[k]); if (firstFull) S.ideaCol = firstFull[0]; }
+    main.innerHTML = topbar(viewTitle('ideation', 'Ideation'), can('ideas_create') ? `<button class="btn primary" id="new-idea">${svg('plus')}<span>New idea</span></button>` : '')
       + chanBar()
-      + `<div class="coltabs">${IDEA_COLS.map(([k, l]) => `<button class="pill ${S.ideaCol === k ? 'active' : ''}" data-col="${k}">${esc(l)} · ${counts[k]}</button>`).join('')}</div>`
-      + `<div class="board-wrap"><div class="board ideas-board">${IDEA_COLS.map(([k, l]) => `<section class="col ${S.ideaCol === k ? 'show' : ''}" data-drop="${k}" aria-label="${esc(l)}">
+      + `<div class="coltabs">${COLS.map(([k, l]) => `<button class="pill ${S.ideaCol === k ? 'active' : ''}" data-col="${k}">${esc(l)} · ${counts[k]}</button>`).join('')}</div>`
+      + `<div class="board-wrap"><div class="board ideas-board">${COLS.map(([k, l]) => `<section class="col ${S.ideaCol === k ? 'show' : ''}" data-drop="${k}" aria-label="${esc(l)}">
           <div class="col-head"><h2>${esc(l)}<span class="n">${counts[k]}</span></h2></div>
           ${ideas.filter((i) => i.board_column === k).map(card).join('') || '<div class="faint small" style="padding:6px 4px">Nothing here</div>'}</section>`).join('')}</div></div>`;
     bindChanBar(main);
@@ -355,9 +509,56 @@
     try { await db.update('ideas', { id: i.id }, { board_column: to, position: Date.now() / 1000 }); await refresh(); }
     catch (e) { fail(e); }
   }
-  function briefFields(brief, editable) {
+  // Fields to show: the workspace template, plus anything older that's no longer in it (so nothing is hidden).
+  function briefFieldsFor(brief) {
+    const tpl = briefTpl();
+    const keys = new Set(tpl.map((f) => f.key));
+    const extra = Object.keys(brief || {}).filter((k) => !keys.has(k) && String(brief[k] || '').trim())
+      .map((k) => ({ key: k, label: k.replace(/_/g, ' ').replace(/^./, (c) => c.toUpperCase()), type: 'long' }));
+    return tpl.concat(extra);
+  }
+  const briefHasContent = (brief) => Object.values(brief || {}).some((v) => String(v || '').trim());
+  function fieldView(f, v) {
+    v = String(v == null ? '' : v);
+    if (!v.trim()) return '<span class="faint">—</span>';
+    if (f.type === 'images') { const ps = imgPaths(v).filter((p) => /^[0-9a-f-]{36}\//.test(p)); return ps.length ? `<div class="gallery">${ps.map((p) => `<img data-gg="${esc(p)}" alt="">`).join('')}</div>` : rich(v); }
+    if (f.type === 'link') return /^https?:\/\//.test(v.trim()) ? linkify(esc(v.trim())) : esc(v);
+    return rich(v);
+  }
+  function briefView(brief) {
     brief = brief || {};
-    return `<div class="brief">${BRIEF.map(([k, l]) => `<div class="r"><div>${esc(l)}</div><div>${editable ? `<textarea data-brief="${k}" aria-label="${esc(l)}">${esc(brief[k] || '')}</textarea>` : `<div style="padding:10px 12px;white-space:pre-wrap">${esc(brief[k] || '') || '<span class="faint">—</span>'}</div>`}</div></div>`).join('')}</div>`;
+    return `<div class="brief">${briefFieldsFor(brief).map((f) => `<div class="r"><div>${esc(f.label)}</div><div class="bv">${fieldView(f, brief[f.key])}</div></div>`).join('')}</div>`;
+  }
+  function briefEdit(brief) {
+    brief = brief || {};
+    const input = (f) => {
+      const v = String(brief[f.key] == null ? '' : brief[f.key]);
+      if (f.type === 'text') return `<input type="text" class="bare" data-brief="${esc(f.key)}" value="${esc(v)}" aria-label="${esc(f.label)}">`;
+      if (f.type === 'link') return `<input type="url" class="bare" data-brief="${esc(f.key)}" value="${esc(v)}" placeholder="https://" aria-label="${esc(f.label)}">`;
+      if (f.type === 'images') return `<div class="gallery edit" data-gal="${esc(f.key)}">${imgPaths(v).map((p) => `<span class="gi" data-p="${esc(p)}"><img data-gg="${esc(p)}" alt=""><button type="button" class="gx" aria-label="Remove image">×</button></span>`).join('')}<button type="button" class="gadd" data-gadd="${esc(f.key)}">${svg('plus')}<span>Add images</span></button></div><input type="hidden" data-brief="${esc(f.key)}" value="${esc(v)}">`;
+      return `<textarea data-brief="${esc(f.key)}" data-rich aria-label="${esc(f.label)}">${esc(v)}</textarea><div class="ta-preview"></div><div class="ftools"><button type="button" class="btn small ghost" data-addimg>${svg('image')}<span>Add image</span></button><span class="faint small">or paste or drop one in. Links become clickable.</span></div>`;
+    };
+    return `<div class="brief editing">${briefFieldsFor(brief).map((f) => `<div class="r"><div>${esc(f.label)}</div><div>${input(f)}</div></div>`).join('')}</div>`;
+  }
+  function bindBrief(root) {
+    $$('textarea[data-rich]', root).forEach((ta) => {
+      const box = imageBox(ta);
+      const btn = $('[data-addimg]', ta.parentElement); if (btn) btn.onclick = box.pick;
+    });
+    $$('[data-gal]', root).forEach((gal) => {
+      const hidden = $(`input[data-brief="${CSS.escape(gal.dataset.gal)}"]`, root);
+      const sync = () => { hidden.value = $$('.gi', gal).map((g) => g.dataset.p).join('\n'); };
+      const bindX = () => $$('.gx', gal).forEach((x) => { x.onclick = () => { x.parentElement.remove(); sync(); }; });
+      bindX();
+      $('[data-gadd]', gal).onclick = async () => {
+        try {
+          const paths = await uploadImages(await pickFiles(true));
+          paths.forEach((p) => $('[data-gadd]', gal).insertAdjacentHTML('beforebegin', `<span class="gi" data-p="${esc(p)}"><img data-gg="${esc(p)}" alt=""><button type="button" class="gx" aria-label="Remove image">×</button></span>`));
+          sync(); bindX(); hydrate(gal);
+        } catch (e) { fail(e); }
+      };
+    });
+    hydrate(root);
   }
   const readBrief = (root) => Object.fromEntries($$('[data-brief]', root).map((t) => [t.dataset.brief, t.value.trim()]));
 
@@ -368,11 +569,12 @@
       body: `<label class="field"><span>Title</span><input type="text" id="ni-title" placeholder="Minecraft, but…"></label>
         <div class="row2"><label class="field"><span>Channel</span><select id="ni-chan">${sel(chans.map((c) => [c.id, c.name]), S.channel !== 'all' ? S.channel : (chans[0] || {}).id)}</select></label>
         <label class="field"><span>Format</span><select id="ni-format">${sel([['Long', 'Long'], ['Short', 'Short']], 'Long')}</select></label></div>
-        <label class="field"><span>Put it in</span><select id="ni-col">${sel([['new', 'New ideas'], ['pending', 'Pending approval']], 'new')}</select></label>
-        ${briefFields({}, true)}<div class="err small hidden" id="ni-err" style="color:var(--danger)"></div>`,
+        <label class="field"><span>Put it in</span><select id="ni-col">${sel(ideaCols().slice(0, 2), 'new')}</select></label>
+        ${briefEdit({})}<div class="err small hidden" id="ni-err" style="color:var(--danger)"></div>`,
       foot: '<button class="btn" data-close2>Cancel</button><button class="btn primary" id="ni-save">Add idea</button>',
     });
     $('[data-close2]', m.root).onclick = m.close;
+    bindBrief(m.root);
     $('#ni-save', m.root).onclick = (e) => busy(e.currentTarget, async () => {
       const title = $('#ni-title', m.root).value.trim();
       if (!title) { const er = $('#ni-err', m.root); er.textContent = 'Give the idea a title.'; er.classList.remove('hidden'); return; }
@@ -389,21 +591,30 @@
     'moved back to ideation': 'moved it back to ideation', 'handed to editor': 'handed it to the editor', 'editor changed': 'changed the editor',
     in_progress: 'started editing', pending_review: 'submitted it for review', 'approved edit': 'approved the edit', 'requested adjustments': 'requested adjustments',
   };
-  const COL_NAME = Object.fromEntries(IDEA_COLS.concat([['sent', 'Pipeline']]));
   function activityText(a) {
     let t = ACTION_TEXT[a.action] || a.action;
-    if (a.action === 'moved') t = `moved it to ${COL_NAME[a.detail.to] || a.detail.to}`;
-    if (a.action === 'stage') t = `moved it to ${a.detail.to}`;
+    if (a.action === 'moved') t = `moved it to ${colName(a.detail.to)}`;
+    if (a.action === 'stage') t = `moved it to ${stLabel(a.detail.to)}`;
     if (a.action === 'editor changed' || a.action === 'handed to editor') t += a.detail.editor ? ` (${name(a.detail.editor)})` : '';
     return `${fmtWhen(a.created_at)} · ${esc(a.actor ? name(a.actor) : 'GlitchGrid')} ${esc(t)}`;
   }
   function commentsHtml(list) {
-    return list.length ? list.map((c) => `<div class="cmt ${c.kind === 'feedback' ? 'feedback' : ''}">${avatar(c.author)}<div><div class="meta"><b style="color:var(--text)">${esc(name(c.author))}</b> · ${esc(fmtWhen(c.created_at))}${c.kind === 'feedback' ? ' · feedback' : ''}</div><div class="body">${esc(c.body)}</div></div></div>`).join('') : '<div class="faint small">No comments yet.</div>';
+    return list.length ? list.map((c) => `<div class="cmt ${c.kind === 'feedback' ? 'feedback' : ''}">${avatar(c.author)}<div><div class="meta"><b style="color:var(--text)">${esc(name(c.author))}</b> · ${esc(fmtWhen(c.created_at))}${c.kind === 'feedback' ? ' · feedback' : ''}</div><div class="body">${rich(c.body)}</div></div></div>`).join('') : '<div class="faint small">No comments yet.</div>';
+  }
+
+  const commentBox = (idAttr) => `<label class="field"><span>Add a comment</span><textarea id="${idAttr}" rows="2" placeholder="Write a comment" data-cbox></textarea><div class="ta-preview"></div></label>
+    <div class="ftools" style="margin:-8px 0 10px"><button type="button" class="btn small ghost" data-cimg>${svg('image')}<span>Add image</span></button></div>`;
+  function bindCommentBox(root) {
+    hydrate($('.comments', root) || root);
+    const ta = $('[data-cbox]', root); if (!ta) return;
+    const box = imageBox(ta);
+    const b = $('[data-cimg]', root); if (b) b.onclick = box.pick;
   }
 
   async function openIdea(id) {
     let i = S.ideas.find((x) => x.id === id); if (!i) return;
     const m = modal({ title: i.title, wide: true, body: '<div class="loading"><div class="spinner"></div></div>' });
+    let editing = null;
     const draw = async () => {
       i = S.ideas.find((x) => x.id === id);
       if (!i) { m.close(); return; }
@@ -417,19 +628,20 @@
       const canEdit = can('ideas_move') || creator;
       const need = needVotes();
       const pct = Math.min(100, Math.round((votes.length / need) * 100));
+      if (editing === null) editing = canEdit && !briefHasContent(i.brief);
       m.body.innerHTML = `<div class="split"><div class="a">
-          ${canEdit ? `<label class="field"><span>Title</span><input type="text" id="i-title" value="${esc(i.title)}"></label>` : ''}
-          ${briefFields(i.brief, canEdit)}
-          ${canEdit ? '<div class="actions" style="margin:-4px 0 18px"><button class="btn" id="i-save">Save changes</button></div>' : ''}
+          ${editing ? `<label class="field"><span>Title</span><input type="text" id="i-title" value="${esc(i.title)}"></label>${briefEdit(i.brief)}
+            <div class="actions" style="margin:-4px 0 18px"><button class="btn primary" id="i-save">Save changes</button>${briefHasContent(i.brief) ? '<button class="btn" id="i-cancel">Cancel</button>' : ''}</div>`
+          : `<div class="section-label" style="display:flex;align-items:center;margin-top:0">Brief<span class="grow"></span>${canEdit ? `<button class="btn small" id="i-edit">${svg('edit')}<span>Edit</span></button>` : ''}</div>${briefView(i.brief)}`}
           <div class="section-label">Comments and feedback</div>
           <div class="comments">${commentsHtml(comments)}</div>
-          <label class="field"><span>Add a comment</span><textarea id="i-cmt" rows="2" placeholder="Write a comment"></textarea></label>
+          ${commentBox('i-cmt')}
           <div class="actions" style="margin-top:0"><button class="btn" id="i-comment">Comment</button>${creator ? '' : '<button class="btn danger" id="i-feedback">Comment as feedback</button>'}</div>
           ${creator ? '' : '<div class="faint small" style="margin-top:6px">Feedback clears the approvals and asks the creator to update the idea.</div>'}
         </div><div class="b">
           <div class="panel"><div class="meta-list">
             <div><span>Status</span>${stChip(i.approval_status)}</div>
-            <div><span>Column</span>${canEdit ? `<select id="i-col" style="width:auto">${sel(IDEA_COLS, i.board_column)}</select>` : esc(COL_NAME[i.board_column])}</div>
+            <div><span>Column</span>${canEdit ? `<select id="i-col" style="width:auto">${sel(ideaCols(), i.board_column)}</select>` : esc(colName(i.board_column))}</div>
             <div><span>Channel</span>${canEdit ? `<select id="i-chan" style="width:auto">${sel(S.channels.map((c) => [c.id, c.name]), i.channel_id)}</select>` : chanChip(i.channel_id)}</div>
             <div><span>Format</span>${canEdit ? `<select id="i-format" style="width:auto">${sel([['Long', 'Long'], ['Short', 'Short']], i.format)}</select>` : esc(i.format)}</div>
             <div><span>Created by</span>${i.created_by ? who(i.created_by) : '<span class="faint">Imported</span>'}</div>
@@ -447,11 +659,14 @@
           ${(isAdmin() || creator) ? '<button class="btn ghost danger" id="i-del">Delete idea</button>' : ''}
         </div></div>`;
       const b = m.body;
+      bindBrief(b); bindCommentBox(b);
       const on = (sel2, fn) => { const x = $(sel2, b); if (x) x.onclick = (e) => busy(e.currentTarget, fn); };
       on('#i-save', async () => {
         await db.update('ideas', { id }, { title: $('#i-title', b).value.trim() || i.title, brief: readBrief(b) });
-        await loadWork(); toast('Saved', 'success'); await draw();
+        editing = false; await loadWork(); toast('Saved', 'success'); await draw();
       });
+      const ed = $('#i-edit', b); if (ed) ed.onclick = () => { editing = true; draw().catch(fail); };
+      const cn = $('#i-cancel', b); if (cn) cn.onclick = () => { editing = false; draw().catch(fail); };
       const colSel = $('#i-col', b); if (colSel) colSel.onchange = async () => { try { await db.update('ideas', { id }, { board_column: colSel.value, position: Date.now() / 1000 }); await loadWork(); await draw(); } catch (e) { fail(e); } };
       const chSel = $('#i-chan', b); if (chSel) chSel.onchange = async () => { try { await db.update('ideas', { id }, { channel_id: chSel.value }); await loadWork(); } catch (e) { fail(e); } };
       const fmSel = $('#i-format', b); if (fmSel) fmSel.onchange = async () => { try { await db.update('ideas', { id }, { format: fmSel.value }); await loadWork(); } catch (e) { fail(e); } };
@@ -487,16 +702,18 @@
     const shorts = (p) => S.projects.filter((x) => x.parent_id === p.id).length;
     const order = (a, b) => STAGES.indexOf(a.stage) - STAGES.indexOf(b.stage) || a.code.localeCompare(b.code, undefined, { numeric: true });
     const card = (p) => `<button class="tcard ${p.paused ? 'paused' : ''}" draggable="${can('projects_edit') && !p.paused ? 'true' : 'false'}" data-proj="${esc(p.id)}">
-      <span class="foot" style="color:inherit"><span class="pid">${esc(p.code)}</span>${stageChip(p.stage)}</span><span class="t">${esc(p.title)}</span>
+      <span class="foot" style="color:inherit"><span class="pid">${esc(p.code)}</span>${stageChip(stLabel(p.stage))}</span><span class="t">${esc(p.title)}</span>
       <span class="chips">${S.channel === 'all' ? chanChip(p.channel_id) : ''}<span class="chip lg">${esc(p.format)}</span>${shorts(p) ? `<span class="chip lg">+${shorts(p)} Short${shorts(p) > 1 ? 's' : ''}</span>` : ''}${esChip(p.edit_status)}</span>
       <span class="foot">${editorLine(p)}</span></button>`;
-    const title = S.channel === 'all' ? 'Pipeline' : chan(S.channel).name + ' pipeline';
+    const pl = viewTitle('pipeline', 'Pipeline');
+    const title = S.channel === 'all' ? pl : chan(S.channel).name + ' · ' + pl;
+    const gLabel = (g) => (L().groups && L().groups[g.key]) || g.label;
     main.innerHTML = topbar(title) + chanBar()
       + `<div class="seg" style="margin-bottom:14px"><button class="${S.pipeTab === 'board' ? 'active' : ''}" data-tab="board">Board</button><button class="${S.pipeTab === 'paused' ? 'active' : ''}" data-tab="paused">Paused · ${paused.length}</button></div>`
       + (S.pipeTab === 'paused'
-        ? `<div class="notice">Paused projects were moved back to ideation. They keep their code and folder, and come back here when they're sent to the pipeline again.</div><div class="list">${paused.map((p) => `<button class="item" data-proj="${esc(p.id)}" style="text-align:left;color:inherit;font:inherit"><div class="main"><div class="title"><span class="pid">${esc(p.code)}</span> ${esc(p.title)}</div><div class="sub">${chanChip(p.channel_id)} In ideation: ${esc(COL_NAME[(S.ideas.find((i) => i.id === p.idea_id) || {}).board_column] || '—')}</div></div></button>`).join('') || '<div class="empty">No paused projects.</div>'}</div>`
-        : `<div class="coltabs">${GROUPS.map((g) => `<button class="pill ${S.pipeCol === g.key ? 'active' : ''}" data-pcol="${g.key}">${esc(g.label)} · ${active.filter((p) => g.stages.includes(p.stage)).length}</button>`).join('')}</div>
-          <div class="board-wrap"><div class="board ideas-board pipe3">${GROUPS.map((g) => { const items = active.filter((p) => g.stages.includes(p.stage)).sort(order); return `<section class="col ${S.pipeCol === g.key ? 'show' : ''}" data-drop="${g.key}" aria-label="${esc(g.label)}"><div class="col-head"><h2>${esc(g.label)}<span class="n">${items.length}</span></h2></div>${items.map(card).join('') || '<div class="faint small" style="padding:6px 4px">Nothing here</div>'}</section>`; }).join('')}</div></div>`);
+        ? `<div class="notice">Paused projects were moved back to ideation. They keep their code and folder, and come back here when they're sent to the pipeline again.</div><div class="list">${paused.map((p) => `<button class="item" data-proj="${esc(p.id)}" style="text-align:left;color:inherit;font:inherit"><div class="main"><div class="title"><span class="pid">${esc(p.code)}</span> ${esc(p.title)}</div><div class="sub">${chanChip(p.channel_id)} In ideation: ${esc(colName((S.ideas.find((i) => i.id === p.idea_id) || {}).board_column || '') || '—')}</div></div></button>`).join('') || '<div class="empty">No paused projects.</div>'}</div>`
+        : `<div class="coltabs">${GROUPS.map((g) => `<button class="pill ${S.pipeCol === g.key ? 'active' : ''}" data-pcol="${g.key}">${esc(gLabel(g))} · ${active.filter((p) => g.stages.includes(p.stage)).length}</button>`).join('')}</div>
+          <div class="board-wrap"><div class="board ideas-board pipe3">${GROUPS.map((g) => { const items = active.filter((p) => g.stages.includes(p.stage)).sort(order); return `<section class="col ${S.pipeCol === g.key ? 'show' : ''}" data-drop="${g.key}" aria-label="${esc(gLabel(g))}"><div class="col-head"><h2>${esc(gLabel(g))}<span class="n">${items.length}</span></h2></div>${items.map(card).join('') || '<div class="faint small" style="padding:6px 4px">Nothing here</div>'}</section>`; }).join('')}</div></div>`);
     bindChanBar(main);
     $$('[data-tab]', main).forEach((b) => { b.onclick = () => { S.pipeTab = b.dataset.tab; render(); }; });
     $$('[data-pcol]', main).forEach((b) => { b.onclick = () => { S.pipeCol = b.dataset.pcol; render(); }; });
@@ -524,6 +741,7 @@
   async function openProject(id) {
     let p = S.projects.find((x) => x.id === id); if (!p) return;
     const m = modal({ title: p.code + ' · ' + p.title, wide: true, body: '<div class="loading"><div class="spinner"></div></div>' });
+    let editing = false;
     const draw = async () => {
       p = S.projects.find((x) => x.id === id);
       if (!p) { m.close(); return; }
@@ -539,27 +757,29 @@
       const adj = adjustments.filter((a) => a.round === latestRound);
       const kids = S.projects.filter((x) => x.parent_id === p.id);
       const folder = p.drive_folder_url;
+      const steps = STAGES.slice(0, 8).filter((s) => !stageOff(s) || s === p.stage);
       m.body.innerHTML = `
-        ${p.paused ? '<div class="notice">This project is paused while it\'s back in ideation.</div>' : `<ol class="stage-steps">${STAGES.slice(0, 8).map((s, k) => `<li class="${k < si ? 'done' : k === si ? 'cur' : ''}">${esc(s)}</li>`).join('')}</ol>`}
+        ${p.paused ? '<div class="notice">This project is paused while it\'s back in ideation.</div>' : `<ol class="stage-steps" style="grid-template-columns:repeat(${steps.length},minmax(0,1fr))">${steps.map((s) => { const k = STAGES.indexOf(s); return `<li class="${k < si ? 'done' : k === si ? 'cur' : ''}">${esc(stLabel(s))}</li>`; }).join('')}</ol>`}
         ${edit && !p.paused && PRE_EDIT.includes(p.stage) ? `<div class="handover"><div><b>Footage recorded?</b><div class="muted small">${p.planned_editor ? 'Marking it ready to edit hands it to ' + esc(name(p.planned_editor)) + ' and adds it to their edits.' : 'No editor is planned yet. Pick one on the right first, or it will wait in Editing as unassigned.'}</div></div><button class="btn primary" id="p-handover">${svg('check')} Mark recorded · ready to edit</button></div>` : ''}
         ${can('review') && p.edit_status === 'pending_review' ? `<div class="handover" style="border-color:var(--attention-border)"><div><b>Ready to review</b><div class="muted small">Submitted ${esc(fmtWhen(p.submitted_at))} by ${esc(name(p.assigned_editor))}</div></div><button class="btn primary" id="p-approve">Approve</button><button class="btn" id="p-adjust">Request adjustments</button></div>` : ''}
         ${adj.length ? `<div class="adj"><h4>Adjustments · round ${latestRound}</h4>${adj.map((a) => `<label><input type="checkbox" data-adj="${esc(a.id)}" ${a.done ? 'checked' : ''} ${isEditor || can('review') ? '' : 'disabled'}> ${esc(a.body)}</label>`).join('')}</div>` : ''}
         <div class="split"><div class="a">
-          ${edit ? `<label class="field"><span>Title</span><input type="text" id="p-title" value="${esc(p.title)}"></label>` : ''}
-          ${briefFields(p.brief, edit)}
-          <label class="field"><span>Notes for the editor</span>${edit ? `<textarea id="p-notes" rows="3" placeholder="What the editor needs to know">${esc(p.editor_notes || '')}</textarea>` : `<div class="note">${esc(p.editor_notes || '—')}</div>`}</label>
-          ${edit ? '<div class="actions" style="margin:-4px 0 18px"><button class="btn" id="p-save">Save changes</button></div>' : ''}
+          ${editing ? `<label class="field"><span>Title</span><input type="text" id="p-title" value="${esc(p.title)}"></label>${briefEdit(p.brief)}
+            <label class="field"><span>Notes for the editor</span><textarea id="p-notes" rows="3" placeholder="What the editor needs to know" data-rich>${esc(p.editor_notes || '')}</textarea><div class="ta-preview"></div></label>
+            <div class="actions" style="margin:-4px 0 18px"><button class="btn primary" id="p-save">Save changes</button><button class="btn" id="p-cancel">Cancel</button></div>`
+          : `<div class="section-label" style="display:flex;align-items:center;margin-top:0">Brief<span class="grow"></span>${edit ? `<button class="btn small" id="p-edit">${svg('edit')}<span>Edit</span></button>` : ''}</div>${briefView(p.brief)}
+            <div class="section-label">Notes for the editor</div><div class="note rich" style="margin-bottom:14px">${p.editor_notes ? rich(p.editor_notes) : '<span class="faint">—</span>'}</div>`}
           <div class="section-label">Shorts</div>
           <div class="list" style="margin-bottom:10px">${kids.map((k) => `<button class="item" data-kid="${esc(k.id)}" style="text-align:left;color:inherit;font:inherit"><div class="main"><div class="title"><span class="pid">${esc(k.code)}</span> ${esc(k.title)}</div></div>${esChip(k.edit_status)}</button>`).join('') || '<div class="faint small">No Shorts yet.</div>'}</div>
           ${edit ? '<button class="btn small" id="p-addshort">' + svg('plus') + ' Add Short</button>' : ''}
           <div class="section-label">Comments</div>
           <div class="comments">${commentsHtml(comments)}</div>
-          <label class="field"><span>Add a comment</span><textarea id="p-cmt" rows="2" placeholder="Write a comment"></textarea></label>
+          ${commentBox('p-cmt')}
           <button class="btn" id="p-comment">Comment</button>
         </div><div class="b">
           <div class="panel"><div class="meta-list">
             <div><span>Channel</span>${chanChip(p.channel_id)}</div>
-            <div><span>Stage</span>${edit && !p.paused ? `<select id="p-stage" style="width:auto">${sel(STAGES.map((s) => [s, s]), p.stage)}</select>` : esc(p.stage)}</div>
+            <div><span>Stage</span>${edit && !p.paused ? `<select id="p-stage" style="width:auto">${sel(STAGES.filter((s) => !stageOff(s) || s === p.stage).map((s) => [s, stLabel(s)]), p.stage)}</select>` : esc(stLabel(p.stage))}</div>
             ${p.edit_status ? `<div><span>Edit</span>${esChip(p.edit_status)}</div>` : ''}
             <div><span>Format</span>${esc(p.format)}</div>
             <div><span>Record date</span>${edit ? `<input type="date" id="p-rec" value="${esc(p.record_date || '')}" style="width:auto">` : esc(fmtDate(p.record_date) || '—')}</div>
@@ -570,14 +790,23 @@
             <div class="small" style="margin-bottom:8px">${editorLine(p)}${!p.assigned_editor && p.planned_editor ? '<div class="faint small" style="margin-top:4px">Not visible to them until it\'s ready to edit.</div>' : ''}</div>
             ${can('editing_manage') ? `<label class="field" style="margin:0"><span>${PRE_EDIT.includes(p.stage) ? 'Planned editor' : 'Editor'}</span><select id="p-editor">${sel(memberOptions(), p.assigned_editor || p.planned_editor || '')}</select></label>` : ''}
           </div>
-          ${edit && !p.paused ? `<div class="panel"><h3>Move</h3><label class="field"><span>Move back to ideation</span><select id="p-pausecol">${sel(IDEA_COLS, 'new')}</select></label><button class="btn" id="p-pause" style="width:100%;color:var(--attention);border-color:var(--attention-border)">Move back to ideation</button>
+          ${edit && !p.paused ? `<div class="panel"><h3>Move</h3><label class="field"><span>Move back to ideation</span><select id="p-pausecol">${sel(ideaCols(), 'new')}</select></label><button class="btn" id="p-pause" style="width:100%;color:var(--attention);border-color:var(--attention-border)">Move back to ideation</button>
             <div class="faint small" style="margin-top:8px">Keeps ${esc(p.code)}, its editor row and folder, and takes it out of the editor's list.</div>
             ${['Scheduled', 'Completed', 'Ready to Upload'].includes(p.stage) ? '<button class="btn" id="p-archive" style="width:100%;margin-top:10px">Archive project</button>' : ''}</div>` : ''}
           <div class="panel"><h3>Activity</h3><div class="log">${activity.map(activityText).join('<br>') || 'No activity yet.'}</div></div>
         </div></div>`;
       const b = m.body;
+      bindBrief(b); bindCommentBox(b);
+      const notesTa = $('#p-notes', b); if (notesTa) imageBox(notesTa);
       const on = (s, fn) => { const x = $(s, b); if (x) x.onclick = (e) => busy(e.currentTarget, fn); };
       const reload = async () => { await loadWork(); await draw(); };
+      const pe = $('#p-edit', b); if (pe) pe.onclick = () => { editing = true; draw().catch(fail); };
+      const pc = $('#p-cancel', b); if (pc) pc.onclick = () => { editing = false; draw().catch(fail); };
+      // Dates and the folder link save as soon as they change.
+      [['#p-rec', 'record_date'], ['#p-due', 'due_date'], ['#p-folder', 'drive_folder_url']].forEach(([sel3, col]) => {
+        const x = $(sel3, b); if (!x) return;
+        x.onchange = async () => { try { await db.update('projects', { id }, { [col]: x.value.trim() || null }); toast('Saved', 'success'); await loadWork(); } catch (e) { fail(e); } };
+      });
       on('#p-handover', async () => { await db.rpc('set_project_stage', { p_project: id, p_stage: 'Ready to Edit' }); toast(p.planned_editor ? 'Handed to ' + name(p.planned_editor) : 'Ready to edit', 'success'); await reload(); });
       on('#p-approve', async () => { await db.rpc('review_approve', { p_project: id }); toast('Edit approved', 'success'); await reload(); });
       on('#p-adjust', async () => {
@@ -592,9 +821,8 @@
       });
       $$('[data-adj]', b).forEach((c) => { c.onchange = async () => { try { await db.rpc('toggle_adjustment', { p_adjustment: c.dataset.adj, p_done: c.checked }); } catch (e) { fail(e); c.checked = !c.checked; } }; });
       on('#p-save', async () => {
-        await db.update('projects', { id }, { title: $('#p-title', b).value.trim() || p.title, brief: readBrief(b), editor_notes: $('#p-notes', b).value.trim() || null,
-          record_date: $('#p-rec', b).value || null, due_date: $('#p-due', b).value || null, drive_folder_url: $('#p-folder', b).value.trim() || null });
-        toast('Saved', 'success'); await reload();
+        await db.update('projects', { id }, { title: $('#p-title', b).value.trim() || p.title, brief: readBrief(b), editor_notes: $('#p-notes', b).value.trim() || null });
+        editing = false; toast('Saved', 'success'); await reload();
       });
       const st = $('#p-stage', b); if (st) st.onchange = async () => { try { await db.rpc('set_project_stage', { p_project: id, p_stage: st.value }); await reload(); } catch (e) { fail(e); } };
       const ed = $('#p-editor', b); if (ed) ed.onchange = async () => { try { await db.rpc('set_project_editor', { p_project: id, p_editor: ed.value || null }); toast('Editor updated', 'success'); await reload(); } catch (e) { fail(e); } };
@@ -619,7 +847,7 @@
     const show = mine.filter((p) => S.editsFilter === 'all' || (S.editsFilter === 'active' ? p.edit_status !== 'complete' : p.edit_status === 'complete'));
     const n = (s) => mine.filter((p) => p.edit_status === s).length;
     const myChans = S.channels.filter((c) => mine.some((p) => p.channel_id === c.id));
-    main.innerHTML = topbar('My edits') + (myChans.length > 1 ? chanBar() : '')
+    main.innerHTML = topbar(viewTitle('myedits', 'My edits')) + (myChans.length > 1 ? chanBar() : '')
       + `<div class="stats"><div class="stat"><div class="k">To start</div><div class="v">${n('not_started')}</div></div><div class="stat"><div class="k">In progress</div><div class="v">${n('in_progress')}</div></div><div class="stat"><div class="k">Adjustments</div><div class="v">${n('adjustments')}</div></div><div class="stat"><div class="k">Waiting for review</div><div class="v">${n('pending_review')}</div></div></div>`
       + `<div class="seg" style="margin-bottom:14px">${[['active', 'Active'], ['done', 'Completed'], ['all', 'All']].map(([k, l]) => `<button class="${S.editsFilter === k ? 'active' : ''}" data-f="${k}">${l}</button>`).join('')}</div>`
       + `<div class="edits" id="edits">${show.length ? '<div class="loading"><div class="spinner"></div></div>' : '<div class="empty" style="grid-column:1/-1">Nothing here right now. New edits appear here when they\'re ready for you.</div>'}</div>`;
@@ -657,12 +885,12 @@
     const editors = Array.from(new Set(ps.filter((p) => p.assigned_editor && p.edit_status && p.edit_status !== 'complete').map((p) => p.assigned_editor)));
     const row = (p, extra) => `<div class="item" style="cursor:default"><div class="main"><div class="title"><span class="pid">${esc(p.code)}</span> ${esc(p.title)}</div><div class="sub">${chanChip(p.channel_id)} ${extra || ''}</div></div>
       <button class="btn small" data-open="${p.id}">Open</button></div>`;
-    main.innerHTML = topbar('Editing') + chanBar()
+    main.innerHTML = topbar(viewTitle('editing', 'Editing')) + chanBar()
       + `<div class="section-label">Waiting for review · ${review.length}</div><div class="list">${review.map((p) => row(p, `${who(p.assigned_editor)} · submitted ${esc(fmtWhen(p.submitted_at))}`)).join('') || '<div class="empty">Nothing waiting for review.</div>'}</div>`
       + `<div class="split" style="margin-top:6px"><div class="a"><div class="section-label">Editors</div>${editors.map((e) => { const mine = ps.filter((p) => p.assigned_editor === e && p.edit_status !== 'complete'); const c = (s) => mine.filter((p) => p.edit_status === s).length;
           return `<div class="panel"><div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">${who(e)}<b class="small">${mine.length} active</b></div><div class="muted small">${c('not_started')} to start · ${c('in_progress')} in progress · ${c('adjustments')} adjustments · ${c('pending_review')} in review</div></div>`; }).join('') || '<div class="empty">No editors have active work.</div>'}
         </div><div class="b"><div class="section-label">Ready to edit, no editor · ${unassigned.length}</div><div class="list">${unassigned.map((p) => `<div class="item" style="cursor:default"><div class="main"><div class="title"><span class="pid">${esc(p.code)}</span> ${esc(p.title)}</div><div class="sub">${chanChip(p.channel_id)}</div></div>${can('editing_manage') ? `<select data-assign="${p.id}" style="width:auto" aria-label="Assign editor">${sel(memberOptions(null, 'Assign editor…'), '')}</select>` : ''}</div>`).join('') || '<div class="empty">Every edit has an editor.</div>'}</div>
-        <div class="section-label">Coming up · planned, not handed over</div><div class="list">${coming.map((p) => row(p, `${esc(p.stage)} · planned: ${esc(name(p.planned_editor))}`)).join('') || '<div class="faint small">Nothing planned yet.</div>'}</div></div></div>`;
+        <div class="section-label">Coming up · planned, not handed over</div><div class="list">${coming.map((p) => row(p, `${esc(stLabel(p.stage))} · planned: ${esc(name(p.planned_editor))}`)).join('') || '<div class="faint small">Nothing planned yet.</div>'}</div></div></div>`;
     bindChanBar(main);
     $$('[data-open]', main).forEach((b) => { b.onclick = () => openProject(b.dataset.open); });
     $$('[data-assign]', main).forEach((s) => { s.onchange = async () => { if (!s.value) return; try { await db.rpc('set_project_editor', { p_project: s.dataset.assign, p_editor: s.value }); toast('Editor assigned', 'success'); await refresh(); } catch (e) { fail(e); } }; });
@@ -670,7 +898,7 @@
 
   // ------------------------------------------------------------------ scheduler
   async function viewSchedule(main) {
-    main.innerHTML = topbar('Scheduler', can('schedule_edit') ? `<button class="btn primary" id="s-add">${svg('plus')}<span>Add upload</span></button>` : '') + chanBar() + '<div id="s-list"><div class="loading"><div class="spinner"></div></div></div>';
+    main.innerHTML = topbar(viewTitle('schedule', 'Scheduler'), can('schedule_edit') ? `<button class="btn primary" id="s-add">${svg('plus')}<span>Add upload</span></button>` : '') + chanBar() + '<div id="s-list"><div class="loading"><div class="spinner"></div></div></div>';
     bindChanBar(main);
     const add = $('#s-add', main); if (add) add.onclick = () => editSchedule(null);
     const rows = (await db.list('schedule_entries', { eq: { workspace_id: S.ws.id }, order: [['upload_date', true]] })).filter((r) => S.channel === 'all' || r.channel_id === S.channel);
@@ -700,18 +928,173 @@
   }
 
   // ------------------------------------------------------------------ payments
+  // Videos are paid by the month their edit was approved (or they were moved to Completed).
+  // Finalising a month records the payment, links its videos, and makes a PDF that's kept
+  // with the payment (and copied to the payment PDFs Drive folder by the background job).
   async function viewPayments(main) {
-    main.innerHTML = topbar('Payments', can('payments_edit') ? `<button class="btn primary" id="pay-add">${svg('plus')}<span>Add payment</span></button>` : '') + '<div id="pay"><div class="loading"><div class="spinner"></div></div></div>';
+    const edit = can('payments_edit');
+    main.innerHTML = topbar(viewTitle('payments', 'Payments'), edit ? `<button class="btn" id="pay-set">${svg('settings')}<span>Rates and PDFs</span></button><button class="btn" id="pay-add">${svg('plus')}<span>Add old payment</span></button>` : '')
+      + '<div id="pay"><div class="loading"><div class="spinner"></div></div></div>';
     const add = $('#pay-add', main); if (add) add.onclick = () => editPayment(null);
-    const rows = await db.list('payments', { eq: { workspace_id: S.ws.id }, order: [['sort', false]] });
+    const ps = $('#pay-set', main); if (ps) ps.onclick = paymentSettings;
+    const [rows, projs] = await Promise.all([
+      db.list('payments', { eq: { workspace_id: S.ws.id }, order: [['sort', false]] }),
+      db.list('projects', { eq: { workspace_id: S.ws.id } }),
+    ]);
     const box = $('#pay', main); if (!box) return;
-    const total = rows.reduce((s, r) => s + Number(r.gbp_amount || 0), 0);
+    const R = payRates();
+    const kids = (id) => projs.filter((x) => x.parent_id === id).length;
+    const calc = (p) => p.format === 'Short' ? R.short_only : R.video_plus_short + Math.max(0, kids(p.id) - 1) * R.extra_short;
+    const due = (p) => p.amount_due != null ? Number(p.amount_due) : calc(p);
+    const unpaid = projs.filter((p) => !p.parent_id && !p.payment_id && !p.payment_month && p.date_completed);
+    const cur = today().slice(0, 7);
+    const months = Array.from(new Set(unpaid.map((p) => p.date_completed.slice(0, 7)).concat([cur]))).sort().reverse();
+    const total = rows.reduce((t, r) => t + Number(r.gbp_amount || 0), 0);
     const year = new Date().getFullYear();
-    const thisYear = rows.filter((r) => r.paid_on && r.paid_on.startsWith(String(year))).reduce((s, r) => s + Number(r.gbp_amount || 0), 0);
-    box.innerHTML = `<div class="stats" style="grid-template-columns:repeat(3,minmax(0,1fr))"><div class="stat"><div class="k">Paid in total</div><div class="v">${money(total)}</div></div><div class="stat"><div class="k">Paid in ${year}</div><div class="v">${money(thisYear)}</div></div><div class="stat"><div class="k">Payments</div><div class="v">${rows.length}</div></div></div>
-      <div class="panel scroll-x" style="padding:0"><table class="table"><thead><tr><th>Period</th><th class="num">Projects</th><th class="num">Invoice</th><th class="num">GBP</th><th>Status</th><th>Paid on</th><th>Reference</th><th>Notes</th></tr></thead><tbody>
-      ${rows.map((r) => `<tr data-pay="${r.id}" style="${can('payments_edit') ? 'cursor:pointer' : ''}"><td><b>${esc(r.period)}</b></td><td class="num">${esc(r.project_count ?? '')}</td><td class="num">${r.invoice_total != null ? esc((r.invoice_currency === 'USD' ? '$' : '£') + Number(r.invoice_total).toFixed(2)) : ''}</td><td class="num">${r.gbp_amount != null ? money(r.gbp_amount) : ''}</td><td>${esc(r.status)}</td><td>${esc(fmtDate(r.paid_on))}</td><td class="small">${esc(r.reference || '')}</td><td class="small muted">${esc(r.notes || '')}</td></tr>`).join('') || '<tr><td colspan="8" class="faint">No payments yet.</td></tr>'}</tbody></table></div>`;
-    if (can('payments_edit')) $$('[data-pay]', box).forEach((tr) => { tr.onclick = () => editPayment(rows.find((r) => r.id === tr.dataset.pay)); });
+    const thisYear = rows.filter((r) => r.paid_on && r.paid_on.startsWith(String(year))).reduce((t, r) => t + Number(r.gbp_amount || 0), 0);
+    const owed = unpaid.reduce((t, p) => t + due(p), 0);
+    const section = (m) => {
+      const list = unpaid.filter((p) => p.date_completed.slice(0, 7) === m).sort((a, b) => a.date_completed.localeCompare(b.date_completed) || a.code.localeCompare(b.code, undefined, { numeric: true }));
+      const sum = list.reduce((t, p) => t + due(p), 0);
+      const ready = list.filter((p) => p.ready_in_acc).length;
+      const older = m < cur;
+      return `<div class="panel paymonth ${older ? 'older' : ''}">
+        <div class="pm-head"><div class="grow"><div class="pm-k">${older ? 'Waiting to be finalised' : 'This month'}</div><h3>${esc(monthName(m))}</h3></div>
+          <div class="pm-sum"><div class="pm-k">${list.length} video${list.length === 1 ? '' : 's'}${list.length ? ` · ${ready} ready` : ''}</div><b>${money(sum)}</b></div>
+          ${edit && list.length ? `<button class="btn ${older ? 'attention' : 'primary'}" data-final="${m}">${svg('check')}<span>Finalise payment</span></button>` : ''}</div>
+        ${list.length ? `<div class="scroll-x"><table class="table"><thead><tr><th>Video</th><th class="num">Shorts</th><th class="num">Extra Shorts</th><th class="num">Content</th><th class="num">Due</th><th>Progress</th><th style="text-align:center">Ready in acc</th></tr></thead><tbody>
+          ${list.map((p) => `<tr><td><span class="pid">${esc(p.code)}</span> ${esc(p.title)}<div class="faint small">Completed ${esc(fmtDate(p.date_completed))}</div></td>
+            <td class="num">${p.format === 'Short' ? '—' : kids(p.id)}</td><td class="num">${p.format === 'Short' ? 0 : Math.max(0, kids(p.id) - 1)}</td><td class="num">${p.format === 'Short' ? 1 : 1 + kids(p.id)}</td>
+            <td class="num">${edit ? `<input type="number" step="0.01" min="0" class="due-in" data-due="${p.id}" value="${p.amount_due != null ? esc(p.amount_due) : ''}" placeholder="${calc(p).toFixed(2)}" aria-label="Amount due">` : money(due(p))}</td>
+            <td><span class="chip stage-chip">${esc(stLabel(p.stage))}</span>${p.archived ? ' <span class="faint small">archived</span>' : ''}</td>
+            <td style="text-align:center"><input type="checkbox" class="tick" data-ready="${p.id}" ${p.ready_in_acc ? 'checked' : ''} ${edit ? '' : 'disabled'} aria-label="Money set aside"></td></tr>`).join('')}
+          </tbody></table></div>` : `<div class="faint small" style="padding:4px 2px">No completed videos for ${esc(monthName(m))} yet. They appear here when an edit is approved in QC.</div>`}
+      </div>`;
+    };
+    box.innerHTML = `<div class="stats"><div class="stat"><div class="k">To pay</div><div class="v">${money(owed)}</div></div><div class="stat"><div class="k">Paid in ${year}</div><div class="v">${money(thisYear)}</div></div><div class="stat"><div class="k">Paid in total</div><div class="v">${money(total)}</div></div><div class="stat"><div class="k">Payments</div><div class="v">${rows.length}</div></div></div>
+      ${months.map(section).join('')}
+      <div class="section-label">Payment history</div>
+      <div class="panel scroll-x" style="padding:0"><table class="table"><thead><tr><th>Period</th><th class="num">Videos</th><th class="num">Amount</th><th>Status</th><th>Paid on</th><th>Reference</th><th>PDF</th><th>Notes</th></tr></thead><tbody>
+      ${rows.map((r) => `<tr data-pay="${r.id}" style="${edit ? 'cursor:pointer' : ''}"><td><b>${esc(r.period)}</b></td><td class="num">${esc(r.project_count ?? '')}</td>
+        <td class="num">${r.gbp_amount != null ? money(r.gbp_amount) : r.invoice_total != null ? esc((r.invoice_currency === 'USD' ? '$' : '£') + Number(r.invoice_total).toFixed(2)) : ''}</td>
+        <td>${esc(r.status)}</td><td>${esc(fmtDate(r.paid_on))}</td><td class="small">${esc(r.reference || '')}</td>
+        <td>${r.pdf_path || r.details ? `<button class="btn small" data-pdf="${r.id}">${svg('pdf')}<span>PDF</span></button>` : ''}${r.drive_url ? ` <a class="small" href="${esc(r.drive_url)}" target="_blank" rel="noopener" data-stop>Drive</a>` : ''}</td>
+        <td class="small muted">${esc(r.notes || '')}</td></tr>`).join('') || '<tr><td colspan="8" class="faint">No payments yet.</td></tr>'}</tbody></table></div>`;
+    if (edit) $$('[data-pay]', box).forEach((tr) => { tr.onclick = (e) => { if (e.target.closest('[data-pdf],[data-stop]')) return; editPayment(rows.find((r) => r.id === tr.dataset.pay)); }; });
+    $$('[data-pdf]', box).forEach((b) => { b.onclick = (e) => busy(e.currentTarget, () => openPaymentPdf(rows.find((r) => r.id === b.dataset.pdf))); });
+    $$('[data-ready]', box).forEach((c) => { c.onchange = async () => { try { await db.update('projects', { id: c.dataset.ready }, { ready_in_acc: c.checked }); render(); } catch (e) { fail(e); c.checked = !c.checked; } }; });
+    $$('[data-due]', box).forEach((inp) => { inp.onchange = async () => { try { await db.update('projects', { id: inp.dataset.due }, { amount_due: inp.value === '' ? null : Number(inp.value) }); toast('Amount saved', 'success'); render(); } catch (e) { fail(e); } }; });
+    $$('[data-final]', box).forEach((b) => { b.onclick = () => finalisePayment(b.dataset.final, unpaid.filter((p) => p.date_completed.slice(0, 7) === b.dataset.final), due); });
+  }
+
+  function finalisePayment(month, list, due) {
+    const sum = list.reduce((t, p) => t + due(p), 0);
+    const notReady = list.filter((p) => !p.ready_in_acc).length;
+    const m = modal({ title: 'Finalise ' + monthName(month), narrow: true, focus: true,
+      body: `<div class="pm-confirm"><div><span class="muted">Videos</span><b>${list.length}</b></div><div><span class="muted">Total</span><b>${money(sum)}</b></div></div>
+        ${notReady ? `<div class="notice" style="border-color:var(--attention-border)">${notReady} video${notReady === 1 ? ' isn\'t' : 's aren\'t'} ticked as ready in the account. You can still finalise if that's intended.</div>` : ''}
+        <label class="field"><span>Payment reference *</span><input type="text" id="fp-ref" placeholder="Bank or payment reference"></label>
+        <label class="field"><span>Notes</span><textarea id="fp-notes" rows="2" placeholder="Optional"></textarea></label>
+        <div class="faint small">This records the payment, saves a PDF with it and downloads a copy for you.${(payRates().pdf_folder_id ? ' A copy also goes to your payment PDFs folder in Drive.' : '')}</div>`,
+      foot: '<button class="btn" data-c>Cancel</button><button class="btn primary" id="fp-go">Finalise and save PDF</button>' });
+    $('[data-c]', m.root).onclick = m.close;
+    $('#fp-go', m.root).onclick = (e) => busy(e.currentTarget, async () => {
+      const ref = $('#fp-ref', m.root).value.trim();
+      if (!ref) { toast('Add the payment reference.', 'warning'); return; }
+      const pay = await db.rpc('finalise_payment', { p_ws: S.ws.id, p_month: month, p_reference: ref, p_notes: $('#fp-notes', m.root).value.trim() || null });
+      let saved = false;
+      try {
+        const blob = await paymentPdf(pay);
+        downloadBlob(blob, pdfName(pay));
+        try {
+          const path = await uploadFile(blob, 'payments', pay.id + '.pdf');
+          await db.update('payments', { id: pay.id }, { pdf_path: path });
+          saved = true;
+        } catch (er) { console.warn(er); toast('Payment saved and the PDF downloaded, but it couldn\'t be stored online: ' + friendly(er), 'error'); }
+      } catch (er) { console.error(er); toast('Payment saved, but the PDF couldn\'t be made: ' + friendly(er), 'error'); }
+      m.close();
+      if (saved) toast(`${pay.period} finalised · ${money(pay.gbp_amount)}`, 'success');
+    });
+  }
+  const pdfName = (pay) => `GlitchGrid_${pay.period}_Payment_${pay.paid_on || today()}.pdf`;
+  function downloadBlob(blob, filename) {
+    const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = filename;
+    document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 4000);
+  }
+  async function openPaymentPdf(r) {
+    if (r.pdf_path) {
+      const url = await fileLink(r.pdf_path, pdfName(r));
+      const a = document.createElement('a'); a.href = url; a.target = '_blank'; a.rel = 'noopener'; a.download = pdfName(r);
+      document.body.appendChild(a); a.click(); a.remove();
+      return;
+    }
+    downloadBlob(await paymentPdf(r), pdfName(r));   // older payment without a stored PDF: make one from its details
+  }
+  const scripts = {};
+  const loadScript = (src) => scripts[src] || (scripts[src] = new Promise((res, rej) => { const s = document.createElement('script'); s.src = src; s.onload = res; s.onerror = () => { delete scripts[src]; rej(new Error('Couldn\'t load the PDF maker. Check your connection.')); }; document.head.appendChild(s); }));
+  async function paymentPdf(pay) {
+    await loadScript('vendor/jspdf.umd.min.js');
+    await loadScript('vendor/jspdf.plugin.autotable.min.js');
+    const { jsPDF } = window.jspdf;
+    const doc = new jsPDF({ unit: 'pt', format: 'a4' });
+    const clean = (t) => String(t == null ? '' : t).replace(/[^\x20-\x7E\xA0-\xFF\n]/g, '').replace(/\s+$/, '');
+    const W = doc.internal.pageSize.getWidth();
+    const gbp = (n) => '£' + Number(n || 0).toFixed(2);
+    const dmy = (d) => d ? new Date(d + 'T12:00:00').toLocaleDateString('en-GB') : '';
+    doc.setFillColor(47, 41, 64); doc.rect(0, 0, W, 92, 'F');
+    doc.setTextColor(255, 255, 255); doc.setFont('helvetica', 'bold'); doc.setFontSize(20);
+    doc.text(clean(S.ws.name || 'GlitchGrid Studios'), 36, 44);
+    doc.setFont('helvetica', 'normal'); doc.setFontSize(11); doc.setTextColor(201, 194, 255);
+    doc.text(`Editor payment · ${clean(pay.period)}${pay.month ? ' (' + monthName(pay.month) + ')' : ''}`, 36, 66);
+    doc.setFont('helvetica', 'bold'); doc.setFontSize(22); doc.setTextColor(255, 255, 255);
+    doc.text(gbp(pay.gbp_amount != null ? pay.gbp_amount : pay.invoice_total), W - 36, 52, { align: 'right' });
+    doc.setFontSize(9); doc.setFont('helvetica', 'normal'); doc.setTextColor(201, 194, 255);
+    doc.text('TOTAL PAID · GBP', W - 36, 68, { align: 'right' });
+    const info = [['Payment date', dmy(pay.paid_on)], ['Payment reference', clean(pay.reference || '—')], ['Videos', String(pay.project_count ?? (pay.details || []).length)], ['Status', clean(pay.status || 'Completed')]];
+    doc.setTextColor(40, 40, 48);
+    info.forEach(([k, v], i) => {
+      const x = 36 + i * ((W - 72) / 4);
+      doc.setFontSize(8); doc.setTextColor(120, 120, 135); doc.text(k.toUpperCase(), x, 124);
+      doc.setFontSize(11); doc.setTextColor(30, 30, 38); doc.setFont('helvetica', 'bold'); doc.text(doc.splitTextToSize(v, (W - 72) / 4 - 8), x, 140); doc.setFont('helvetica', 'normal');
+    });
+    const items = Array.isArray(pay.details) ? pay.details : [];
+    const body = items.map((p) => [clean(p.code), clean(p.title), String(p.extra ?? ''), String(p.content ?? ''), gbp(p.due), clean(stLabel(p.stage || '')), p.ready ? 'Yes' : '']);
+    doc.autoTable({
+      startY: 166, margin: { left: 36, right: 36 },
+      head: [['Code', 'Video', 'Extra Shorts', 'Total content', 'Due', 'Progress', 'Ready']],
+      body: body.length ? body : [['', 'The videos in this payment weren\'t recorded.', '', '', '', '', '']],
+      foot: body.length ? [['', 'Total', '', String(items.reduce((t, p) => t + Number(p.content || 0), 0)), gbp(pay.gbp_amount), '', '']] : undefined,
+      styles: { font: 'helvetica', fontSize: 9, cellPadding: 6, textColor: [30, 30, 38], lineColor: [222, 220, 230], lineWidth: 0.5 },
+      headStyles: { fillColor: [47, 41, 64], textColor: 255, fontStyle: 'bold' },
+      footStyles: { fillColor: [236, 233, 248], textColor: [30, 30, 38], fontStyle: 'bold' },
+      alternateRowStyles: { fillColor: [246, 245, 250] },
+      columnStyles: { 0: { cellWidth: 52 }, 2: { halign: 'right', cellWidth: 56 }, 3: { halign: 'right', cellWidth: 56 }, 4: { halign: 'right', cellWidth: 56 }, 6: { halign: 'center', cellWidth: 40 } },
+    });
+    let y = doc.lastAutoTable.finalY + 26;
+    if (pay.notes) {
+      doc.setFont('helvetica', 'bold'); doc.setFontSize(11); doc.text('Notes', 36, y);
+      doc.setFont('helvetica', 'normal'); doc.setFontSize(10); doc.text(doc.splitTextToSize(clean(pay.notes), W - 72), 36, y + 16);
+    }
+    const H = doc.internal.pageSize.getHeight();
+    doc.setFontSize(8); doc.setTextColor(140, 140, 150);
+    doc.text(`Rates: ${gbp(payRates().video_plus_short)} per video (includes its first Short) · ${gbp(payRates().extra_short)} per extra Short · ${gbp(payRates().short_only)} per Short on its own`, 36, H - 34);
+    doc.text(`Made with GlitchGrid on ${new Date().toLocaleDateString('en-GB')}`, 36, H - 22);
+    return doc.output('blob');
+  }
+  function paymentSettings() {
+    const R = payRates();
+    const m = modal({ title: 'Rates and PDFs', narrow: true,
+      body: `<div class="row2"><label class="field"><span>Video (includes its first Short)</span><input type="number" step="0.01" id="ps-v" value="${esc(R.video_plus_short)}"></label>
+        <label class="field"><span>Each extra Short</span><input type="number" step="0.01" id="ps-x" value="${esc(R.extra_short)}"></label></div>
+        <label class="field"><span>A Short on its own</span><input type="number" step="0.01" id="ps-s" value="${esc(R.short_only)}"></label>
+        <label class="field"><span>Drive folder for payment PDFs</span><input type="text" id="ps-f" value="${esc(R.pdf_folder_id ? 'https://drive.google.com/drive/folders/' + R.pdf_folder_id : '')}" placeholder="Paste the Drive folder link (optional)"></label>
+        <div class="faint small">Rates apply to videos that haven't been paid yet. You can still change any one video's amount in its row.</div>`,
+      foot: '<button class="btn primary" id="ps-save">Save</button>' });
+    $('#ps-save', m.root).onclick = (e) => busy(e.currentTarget, async () => {
+      const n = (s, d) => { const v = Number($(s, m.root).value); return isFinite(v) && $(s, m.root).value !== '' ? v : d; };
+      await saveWsSettings({ payments: Object.assign({}, wsSet().payments || {}, { video_plus_short: n('#ps-v', 31), extra_short: n('#ps-x', 8), short_only: n('#ps-s', 8), pdf_folder_id: driveId($('#ps-f', m.root).value) }) });
+      toast('Saved', 'success'); m.close();
+    });
   }
   function editPayment(r) {
     r = r || { period: '', status: 'Pending', invoice_currency: 'GBP' };
@@ -735,59 +1118,328 @@
 
   // ------------------------------------------------------------------ archive
   async function viewArchive(main) {
-    main.innerHTML = topbar('Archive') + chanBar() + '<div id="arc"><div class="loading"><div class="spinner"></div></div></div>';
+    const admin = isAdmin();
+    main.innerHTML = topbar(viewTitle('archive', 'Archive'), admin ? `<button class="btn danger hidden" id="arc-del">${svg('trash')}<span>Delete selected</span></button>` : '') + chanBar() + '<div id="arc"><div class="loading"><div class="spinner"></div></div></div>';
     bindChanBar(main);
-    const rows = (await db.list('projects', { eq: { workspace_id: S.ws.id, archived: true }, order: [['code', false]] })).filter(inChannel);
+    const rows = (await db.list('projects', { eq: { workspace_id: S.ws.id, archived: true }, order: [['code', false]] })).filter(inChannel).filter((p) => !p.parent_id);
     const box = $('#arc', main); if (!box) return;
-    box.innerHTML = rows.length ? `<div class="panel scroll-x" style="padding:0"><table class="table"><thead><tr><th>Project</th><th>Completed</th><th>Uploaded</th><th>Payment</th><th class="num">Due</th></tr></thead><tbody>${rows.map((p) => `<tr data-arc="${p.id}" style="cursor:pointer"><td><span class="pid">${esc(p.code)}</span> ${esc(p.title)}</td><td>${esc(fmtDate(p.date_completed))}</td><td>${esc(fmtDate(p.main_upload_date))}</td><td>${esc(p.payment_month || '')}</td><td class="num">${p.amount_due != null ? money(p.amount_due) : ''}</td></tr>`).join('')}</tbody></table></div>` : '<div class="empty">Nothing archived yet.</div>';
-    $$('[data-arc]', box).forEach((tr) => { tr.onclick = () => {
+    box.innerHTML = rows.length ? `<div class="panel scroll-x" style="padding:0"><table class="table"><thead><tr>${admin ? '<th style="width:34px"><input type="checkbox" class="tick" id="arc-all" aria-label="Select all"></th>' : ''}<th>Project</th><th>Completed</th><th>Uploaded</th><th>Payment</th><th class="num">Due</th></tr></thead><tbody>${rows.map((p) => `<tr data-arc="${p.id}" style="cursor:pointer">${admin ? `<td><input type="checkbox" class="tick" data-pick="${p.id}" aria-label="Select ${esc(p.code)}"></td>` : ''}<td><span class="pid">${esc(p.code)}</span> ${esc(p.title)}</td><td>${esc(fmtDate(p.date_completed))}</td><td>${esc(fmtDate(p.main_upload_date))}</td><td>${esc(p.payment_month || '')}</td><td class="num">${p.amount_due != null ? money(p.amount_due) : ''}</td></tr>`).join('')}</tbody></table></div>` : '<div class="empty">Nothing archived yet.</div>';
+    const delBtn = $('#arc-del', main);
+    const picked = () => $$('[data-pick]', box).filter((c) => c.checked).map((c) => c.dataset.pick);
+    const syncDel = () => { if (!delBtn) return; const n = picked().length; delBtn.classList.toggle('hidden', !n); delBtn.querySelector('span').textContent = `Delete ${n} selected`; };
+    $$('[data-pick]', box).forEach((c) => { c.onclick = (e) => e.stopPropagation(); c.onchange = syncDel; });
+    const all = $('#arc-all', box); if (all) all.onchange = () => { $$('[data-pick]', box).forEach((c) => { c.checked = all.checked; }); syncDel(); };
+    if (delBtn) delBtn.onclick = () => deleteArchived(rows.filter((p) => picked().includes(p.id)));
+    $$('[data-arc]', box).forEach((tr) => { tr.onclick = (e) => {
+      if (e.target.closest('input')) return;
       const p = rows.find((x) => x.id === tr.dataset.arc);
       const m = modal({ title: p.code + ' · ' + p.title, body: `<dl class="kv">
-        <dt>Channel</dt><dd>${chanChip(p.channel_id)}</dd><dt>Description</dt><dd>${esc(p.description || (p.brief || {}).idea || '—')}</dd><dt>Goal</dt><dd>${esc(p.goal || '—')}</dd>
+        <dt>Channel</dt><dd>${chanChip(p.channel_id)}</dd><dt>Description</dt><dd>${rich(p.description || (p.brief || {}).idea || '—')}</dd><dt>Goal</dt><dd>${esc(p.goal || '—')}</dd>
         <dt>Recorded</dt><dd>${esc(fmtDate(p.record_date) || '—')}</dd><dt>Completed</dt><dd>${esc(fmtDate(p.date_completed) || '—')}</dd>
         <dt>Main upload</dt><dd>${esc(fmtDate(p.main_upload_date) || '—')}</dd><dt>Final upload</dt><dd>${esc(fmtDate(p.final_upload_date) || '—')}</dd>
         <dt>Shorts</dt><dd>${esc(p.shorts_planned ?? '—')}</dd><dt>Payment</dt><dd>${esc(p.payment_month || '—')} ${p.amount_due != null ? '· ' + money(p.amount_due) : ''}</dd>
-        <dt>Archived</dt><dd>${esc(fmtDate(p.archived_on) || '—')}</dd>${p.youtube_url ? `<dt>YouTube</dt><dd><a href="${esc(p.youtube_url)}" target="_blank" rel="noopener">${esc(p.youtube_url)}</a></dd>` : ''}</dl>`,
-        foot: can('projects_edit') ? '<button class="btn" id="a-restore">Restore to pipeline</button>' : '' });
-      const rb = $('#a-restore', m.root); if (rb) rb.onclick = (e) => busy(e.currentTarget, async () => { await db.update('projects', { id: p.id }, { archived: false, archived_on: null }); await loadWork(); toast('Restored', 'success'); m.close(); });
+        <dt>Archived</dt><dd>${esc(fmtDate(p.archived_on) || '—')}</dd>${p.youtube_url ? `<dt>YouTube</dt><dd><a href="${esc(p.youtube_url)}" target="_blank" rel="noopener">${esc(p.youtube_url)}</a></dd>` : ''}${p.drive_folder_url ? `<dt>Drive folder</dt><dd><a href="${esc(p.drive_folder_url)}" target="_blank" rel="noopener">Open</a></dd>` : ''}</dl>`,
+        foot: (admin ? `<button class="btn danger" id="a-del">${svg('trash')}<span>Delete permanently</span></button><span class="grow"></span>` : '') + (can('projects_edit') ? '<button class="btn" id="a-restore">Restore to pipeline</button>' : '') });
+      hydrate(m.root);
+      const rb = $('#a-restore', m.root); if (rb) rb.onclick = (ev) => busy(ev.currentTarget, async () => { await db.update('projects', { id: p.id }, { archived: false, archived_on: null }); await loadWork(); toast('Restored', 'success'); m.close(); });
+      const db2 = $('#a-del', m.root); if (db2) db2.onclick = () => { m.root.remove(); S.modalOpen = false; deleteArchived([p]); };
     }; });
+  }
+  async function deleteArchived(list) {
+    if (!list.length) return;
+    const one = list.length === 1;
+    const ok = await confirmBox(one ? `Delete ${list[0].code} permanently?` : `Delete ${list.length} videos permanently?`,
+      `${one ? `"${list[0].title}"` : list.map((p) => p.code).join(', ')} will be removed for good, with ${one ? 'its' : 'their'} Shorts, comments and history. This can't be undone. Drive folders and payment records aren't touched.`, 'Delete permanently', true);
+    if (!ok) { render(); return; }
+    let done = 0;
+    for (const p of list) { try { await db.remove('projects', { id: p.id }); done++; } catch (e) { fail(e); } }
+    if (done) toast(done === 1 ? 'Deleted' : `${done} videos deleted`, 'success');
+    render();
   }
 
   // ------------------------------------------------------------------ Finoggin uploads tracker
+  const FIN_TIPS = {
+    'Confirmed': 'You confirmed this code.',
+    'Length match': "An export in this code's folder is exactly the same length as the upload.",
+    'Best guess': 'Suggested from timing (no export with a matching length yet). Please check it.',
+    'No match': "Nothing in your FNG folders fits this upload, so it's probably not yours.",
+    'Manual': 'Added by hand.',
+  };
+  const FIN_COLOURS = { 'Confirmed': '#6FD3A0', 'Length match': '#72C6E8', 'Best guess': '#F0B25E', 'No match': '#F08A97', 'Manual': '#BDB4FF' };
+  const fmtLen = (sec) => { sec = Math.round(Number(sec) || 0); if (!sec) return ''; const h = Math.floor(sec / 3600), m = Math.floor(sec % 3600 / 60), x = sec % 60; const p2 = (n) => String(n).padStart(2, '0'); return h ? `${h}:${p2(m)}:${p2(x)}` : `${m}:${p2(x)}`; };
+  const finStatus = (e) => e.source === 'Manual' ? 'Manual' : (e.code_status || (e.code ? 'Best guess' : 'No match'));
+  const finCheck = (e) => e.status !== 'Removed' && e.source !== 'Manual' && !['Confirmed', 'Length match'].includes(e.code_status);
+  const FIN = { rows: [], st: {}, months: [], showRemoved: false, filter: null };
+
   async function viewFinoggin(main) {
-    main.innerHTML = topbar('Finoggin uploads') + '<div id="fin"><div class="loading"><div class="spinner"></div></div></div>';
-    const [rows, settingsRows] = await Promise.all([
-      db.list('finoggin_uploads', { eq: { workspace_id: S.ws.id }, order: [['live_date', false]] }),
+    const edit = can('finoggin_edit');
+    if (!S.finMonth) S.finMonth = today().slice(0, 7);
+    main.innerHTML = topbar(viewTitle('finoggin', 'Finoggin'), '') + '<div id="fin"><div class="loading"><div class="spinner"></div></div></div>';
+    const [rows, srows, mrows] = await Promise.all([
+      db.list('finoggin_uploads', { eq: { workspace_id: S.ws.id }, order: [['live_date', true]] }),
       db.list('finoggin_settings', { eq: { workspace_id: S.ws.id } }),
+      db.list('finoggin_months', { eq: { workspace_id: S.ws.id } }),
     ]);
-    const st = (settingsRows[0] || {}).settings || {};
-    const months = Array.from(new Set(rows.map((r) => r.month).filter(Boolean))).sort().reverse();
-    if (!S.finMonth || !months.includes(S.finMonth)) S.finMonth = months[0] || today().slice(0, 7);
-    const list = rows.filter((r) => r.month === S.finMonth);
-    const counted = list.filter((r) => r.status === 'Counted');
-    const vids = counted.filter((r) => r.kind === 'Video').length, shorts = counted.filter((r) => r.kind === 'Short').length;
-    const sum = counted.reduce((s, r) => s + Number(r.amount || 0), 0);
-    const label = (m) => new Date(m + '-01T12:00:00').toLocaleDateString('en-GB', { month: 'long', year: 'numeric' });
+    FIN.rows = rows; FIN.st = (srows[0] || {}).settings || {}; FIN.months = mrows;
+    const st = FIN.st;
+    const rate = { Video: Number(st.rate_video ?? 25), Short: Number(st.rate_short ?? 5) };
+    const month = S.finMonth;
+    const rec = mrows.find((m) => m.month === month);
+    const paid = !!(rec && rec.paid);
+    const inMonth = rows.filter((e) => e.month === month);
+    const counted = inMonth.filter((e) => e.status !== 'Removed');
+    const t = { videos: counted.filter((e) => e.kind === 'Video').length, shorts: counted.filter((e) => e.kind === 'Short').length,
+      amount: counted.reduce((a, e) => a + Number(e.amount || 0), 0), check: counted.filter(finCheck).length, removed: inMonth.length - counted.length };
+    const f = FIN.filter;
+    let list = inMonth.filter((e) => FIN.showRemoved || e.status !== 'Removed');
+    if (f === 'Video' || f === 'Short') list = list.filter((e) => e.kind === f);
+    if (f === 'check') list = list.filter(finCheck);
+    list.sort((a, b) => (finCheck(b) - finCheck(a)) || String(b.live_date || '').localeCompare(String(a.live_date || '')));
+    const syncing = st.sync_requested && (Date.now() - new Date(st.sync_requested)) < 5 * 60e3;
+    const head = $('.topbar', main);
+    head.insertAdjacentHTML('beforeend', `<span class="sync ${syncing ? 'busy' : ''}">${syncing ? 'Syncing…' : st.last_sync ? 'Synced ' + esc(fmtWhen(st.last_sync)) : ''}</span>
+      ${edit ? `<button class="btn" id="fin-sync" ${syncing ? 'disabled' : ''}>${svg('sync')}<span>Sync</span></button><button class="btn primary" id="fin-add" ${paid ? 'disabled' : ''}>${svg('plus')}<span>Add</span></button>` : ''}`);
+    const card = (key, label, value, sub, cls) => `<button class="card ${f === key ? 'active' : ''} ${cls || ''}" data-fcard="${key}"><div class="k">${label}</div><div class="v">${value}${sub ? `<span class="small faint" style="font-weight:600"> ${sub}</span>` : ''}</div></button>`;
+    const diff = paid && Math.abs(Number(rec.amount || 0) - t.amount) > 0.001 ? ` · ${money(rec.amount)} paid, now ${money(t.amount)}` : '';
+    const rowHtml = (e) => {
+      const status = finStatus(e);
+      const removed = e.status === 'Removed';
+      const ld = e.live_date ? new Date(String(e.live_date).slice(0, 10) + 'T12:00:00') : null;
+      return `<div class="item fin-row ${finCheck(e) ? 'review' : ''} ${removed ? 'removed' : ''}" data-fin="${esc(e.video_key)}" role="button" tabindex="0">
+        <div class="fin-date">${ld ? `<b>${ld.getDate()}</b><span>${esc(ld.toLocaleDateString('en-GB', { weekday: 'short' }))}</span>` : '<b>—</b>'}</div>
+        <div class="main"><div class="title">${esc(e.title)}${e.notes ? ` <span class="faint" title="${esc(e.notes)}">ⓘ</span>` : ''}</div>
+          <div class="sub"><span class="badge plain" style="--c:${e.kind === 'Short' ? '#F28E80' : '#B9ABFF'}">${esc(e.kind)}</span>
+            <span class="pid">${esc(e.code || '—')}</span>
+            ${removed ? '<span class="badge" style="--c:#6B7080">Removed</span>' : `<span class="badge" style="--c:${FIN_COLOURS[status] || '#9095A3'}" title="${esc(FIN_TIPS[status] || '')}">${esc(status)}</span>`}
+            ${e.length_s ? `<span class="faint">${fmtLen(e.length_s)}</span>` : ''}</div></div>
+        <div class="fin-amt">${money(e.amount)}</div></div>`;
+    };
     const box = $('#fin', main); if (!box) return;
-    box.innerHTML = `<div class="toolbar"><select id="fin-month" style="width:auto">${sel(months.map((m) => [m, label(m)]), S.finMonth)}</select><span class="muted small">${esc(st.channel_handle || '')} · £${esc(st.rate_video ?? 25)} per video, £${esc(st.rate_short ?? 5)} per Short</span></div>
-      <div class="stats"><div class="stat"><div class="k">Videos</div><div class="v">${vids}</div></div><div class="stat"><div class="k">Shorts</div><div class="v">${shorts}</div></div><div class="stat"><div class="k">Due</div><div class="v">${money(sum)}</div></div><div class="stat"><div class="k">Removed</div><div class="v">${list.length - counted.length}</div></div></div>
-      <div class="notice">New uploads are added from YouTube every hour and matched to their FNG code automatically.</div>
-      <div class="panel scroll-x" style="padding:0"><table class="table"><thead><tr><th>Live</th><th>Type</th><th>Title</th><th>Code</th><th class="num">Amount</th><th>Status</th></tr></thead><tbody>${list.map((r) => `<tr><td>${esc(fmtDate(r.live_date))}</td><td>${esc(r.kind)}</td><td>${r.link ? `<a href="${esc(r.link)}" target="_blank" rel="noopener">${esc(r.title)}</a>` : esc(r.title)}</td><td>${can('finoggin_edit') ? `<input type="text" data-code="${esc(r.video_key)}" value="${esc(r.code || '')}" style="width:110px;padding:6px 8px">` : esc(r.code || '—')}</td><td class="num">${money(r.amount)}</td><td>${can('finoggin_edit') ? `<select data-st="${esc(r.video_key)}" style="width:auto;padding:6px 30px 6px 8px">${sel([['Counted', 'Counted'], ['Removed', 'Removed']], r.status)}</select>` : esc(r.status)}</td></tr>`).join('') || '<tr><td colspan="6" class="faint">No uploads this month.</td></tr>'}</tbody></table></div>`;
-    $('#fin-month', box).onchange = (e) => { S.finMonth = e.target.value; render(); };
-    $$('[data-st]', box).forEach((s) => { s.onchange = async () => { try { await db.update('finoggin_uploads', { workspace_id: S.ws.id, video_key: s.dataset.st }, { status: s.value }); render(); } catch (e) { fail(e); } }; });
-    $$('[data-code]', box).forEach((inp) => { inp.onchange = async () => { try { await db.update('finoggin_uploads', { workspace_id: S.ws.id, video_key: inp.dataset.code }, { code: inp.value.trim() || null, code_status: inp.value.trim() ? 'Confirmed' : 'No match' }); toast('Code saved', 'success'); } catch (e) { fail(e); } }; });
+    box.innerHTML = `<div class="toolbar fin-nav"><button class="btn icon" id="fin-prev" aria-label="Previous month">${svg('left')}</button>
+        <div class="fin-month">${esc(monthName(month))}</div>
+        <button class="btn icon" id="fin-next" aria-label="Next month">${svg('right')}</button>
+        ${month !== today().slice(0, 7) ? '<button class="btn small ghost" id="fin-today">This month</button>' : ''}
+        <span class="grow"></span>
+        ${paid ? `<span class="badge" style="--c:#6FD3A0">PAID${rec.paid_on ? ' · ' + esc(fmtDate(rec.paid_on)) : ''}${esc(diff)}</span>` : ''}
+        ${edit ? `<button class="btn small ${paid ? '' : 'primary'}" id="fin-paid">${paid ? 'Unmark paid' : 'Mark month paid'}</button>` : ''}</div>
+      <div class="cards fin-cards">
+        ${card('Video', 'VIDEOS', t.videos, '× ' + money(rate.Video))}${card('Short', 'SHORTS', t.shorts, '× ' + money(rate.Short))}
+        ${card('total', paid ? 'PAID' : 'TOTAL DUE', money(t.amount), '', paid ? 'paid' : '')}${card('check', 'NEEDS CHECKING', t.check, '', t.check ? 'attn' : '')}</div>
+      <div class="toolbar"><span class="small faint grow">${list.length} shown${t.removed ? ` · ${t.removed} removed` : ''}${edit ? ' · tap an upload for options' : ''} · ${esc(st.channel_handle || '')}</span>
+        <label class="check small"><input type="checkbox" id="fin-removed" ${FIN.showRemoved ? 'checked' : ''}>Show removed</label>
+        ${edit ? `<button class="btn small ghost" id="fin-settings">${svg('settings')}<span>Settings</span></button>` : ''}</div>
+      <div class="list">${list.map(rowHtml).join('') || `<div class="empty">${f === 'check' ? 'Nothing to check this month.' : 'Nothing logged for ' + esc(monthName(month)) + ' yet.'}</div>`}</div>
+      <div class="faint small" style="margin-top:12px">New uploads come in from YouTube every hour and are matched to their ${esc(st.code_prefix || 'FNG')} code automatically.</div>`;
+    const on = (sel2, fn) => { const el = $(sel2, main); if (el) el.onclick = fn; };
+    on('#fin-prev', () => { S.finMonth = shiftMonth(month, -1); render(); });
+    on('#fin-next', () => { S.finMonth = shiftMonth(month, 1); render(); });
+    on('#fin-today', () => { S.finMonth = today().slice(0, 7); render(); });
+    on('#fin-add', finAddForm);
+    on('#fin-settings', finSettingsForm);
+    on('#fin-paid', () => finTogglePaid(rec, t));
+    on('#fin-sync', (e) => busy(e.currentTarget, async () => {
+      await db.update('finoggin_settings', { workspace_id: S.ws.id }, { settings: Object.assign({}, FIN.st, { sync_requested: new Date().toISOString() }) });
+      toast('Syncing with YouTube. New uploads show up in a minute or two.', 'success');
+      setTimeout(() => { if (S.view === 'finoggin' && !S.modalOpen) render(); }, 75000);
+      render();
+    }));
+    const rm = $('#fin-removed', main); if (rm) rm.onchange = () => { FIN.showRemoved = rm.checked; render(); };
+    $$('[data-fcard]', main).forEach((el) => { el.onclick = () => { const k = el.dataset.fcard; FIN.filter = (k === 'total' || FIN.filter === k) ? null : k; render(); }; });
+    $$('[data-fin]', main).forEach((el) => { const open = () => finEntryMenu(el.dataset.fin, paid, rate); el.onclick = open; el.onkeydown = (ev) => { if (ev.key === 'Enter') open(); }; });
+  }
+
+  const finUpdate = async (key, patch) => { await db.update('finoggin_uploads', { workspace_id: S.ws.id, video_key: key }, patch); };
+  function finEntryMenu(key, paid, rate) {
+    const e = FIN.rows.find((x) => x.video_key === key); if (!e) return;
+    const edit = can('finoggin_edit');
+    const other = e.kind === 'Video' ? 'Short' : 'Video';
+    const status = finStatus(e);
+    const body = `<dl class="kv"><dt>Went live</dt><dd>${esc(fmtDate(e.live_date) || '—')}</dd><dt>Type</dt><dd>${esc(e.kind)}</dd>
+      <dt>Code</dt><dd><span class="pid">${esc(e.code || '—')}</span> · ${esc(status)}</dd>
+      ${e.length_s ? `<dt>Length</dt><dd>${fmtLen(e.length_s)}</dd>` : ''}<dt>Amount</dt><dd>${money(e.amount)}</dd>${e.notes ? `<dt>Notes</dt><dd>${esc(e.notes)}</dd>` : ''}</dl>
+      ${FIN_TIPS[status] ? `<p class="small muted">${esc(FIN_TIPS[status])}</p>` : ''}
+      <div class="stage-list" style="margin-top:12px">
+        ${edit && !paid && e.status !== 'Removed' && e.code && e.code_status !== 'Confirmed' && e.source !== 'Manual' ? `<button data-fa="confirm">${svg('check')} Confirm ${esc(e.code)}</button>` : ''}
+        ${edit && !paid ? `<button data-fa="code">${svg('edit')} Set code…</button>` : ''}
+        ${e.link ? `<button data-fa="link">${svg('link')} ${e.source === 'Manual' ? 'Open link' : 'Open on YouTube'}</button>` : ''}
+        ${edit && !paid ? `<button data-fa="type">Count as ${other} (${money(rate[other])})</button>` : ''}
+        ${edit && !paid ? (e.status !== 'Removed' ? `<button data-fa="remove">${svg('x')} Remove (not mine)</button>` : '<button data-fa="putback">Put back</button>') : ''}
+        ${edit && !paid && e.source === 'Manual' ? `<button data-fa="delete" style="color:var(--danger)">${svg('trash')} Delete</button>` : ''}
+      </div>${paid ? '<p class="small faint">This month is marked paid, so it\'s locked.</p>' : ''}`;
+    const m = modal({ title: e.title, narrow: true, body });
+    $$('[data-fa]', m.root).forEach((b) => { b.onclick = async () => {
+      const a = b.dataset.fa;
+      if (a === 'link') { window.open(e.link, '_blank', 'noopener'); return; }
+      if (a === 'code') { m.root.remove(); S.modalOpen = false; finCodePicker(e); return; }
+      try {
+        if (a === 'confirm') await finUpdate(key, { code_status: 'Confirmed' });
+        if (a === 'type') await finUpdate(key, { kind: other, amount: rate[other] });
+        if (a === 'remove') await finUpdate(key, { status: 'Removed' });
+        if (a === 'putback') await finUpdate(key, { status: 'Counted' });
+        if (a === 'delete') { if (!(await confirmBox('Delete this upload?', `"${e.title}" will be removed from the tracker.`, 'Delete', true))) return; await db.remove('finoggin_uploads', { workspace_id: S.ws.id, video_key: key }); }
+        m.close();
+      } catch (er) { fail(er); }
+    }; });
+  }
+  function finCodeOptions(keep) {
+    const used = new Set(FIN.rows.filter((x) => x.code && x.status !== 'Removed').map((x) => x.code));
+    return (FIN.st.codes || []).filter((c) => !used.has(c.code) || c.code === keep)
+      .map((c) => `<option value="${esc(c.code)}">${esc(c.code)} · ${c.seconds ? fmtLen(c.seconds) : c.exports ? 'export processing' : 'no export yet'}</option>`).join('');
+  }
+  function finCodePicker(e) {
+    const prefix = FIN.st.code_prefix || 'FNG';
+    const m = modal({ title: 'Set code', narrow: true, focus: true,
+      body: `<p class="muted small" style="margin-top:0">Pick one of your ${esc(prefix)} folders or type a code. Leave it blank to clear it.</p>
+        <label class="field"><span>Code</span><input type="text" id="fc-code" list="fc-list" value="${esc(e.code || '')}" placeholder="e.g. ${esc(prefix)}-114" autocomplete="off"></label>
+        <datalist id="fc-list">${finCodeOptions(e.code)}</datalist>${e.length_s ? `<p class="small faint">This upload is ${fmtLen(e.length_s)} long.</p>` : ''}`,
+      foot: '<button class="btn" data-c>Cancel</button><button class="btn primary" id="fc-save">Save</button>' });
+    $('[data-c]', m.root).onclick = m.close;
+    $('#fc-save', m.root).onclick = (ev) => busy(ev.currentTarget, async () => {
+      const code = $('#fc-code', m.root).value.trim().toUpperCase();
+      await finUpdate(e.video_key, { code: code || null, code_status: code ? 'Confirmed' : null });
+      m.close();
+    });
+  }
+  function finAddForm() {
+    const st = FIN.st; const prefix = st.code_prefix || 'FNG';
+    const def = S.finMonth === today().slice(0, 7) ? today() : S.finMonth + '-01';
+    const m = modal({ title: 'Add a video or Short', narrow: true, focus: true,
+      body: `<div class="row2"><label class="field"><span>Went live</span><input type="date" id="fa-date" value="${def}"></label>
+        <label class="field"><span>Type</span><select id="fa-type">${sel([['Video', 'Video'], ['Short', 'Short']], 'Video')}</select></label></div>
+        <label class="field"><span>Title *</span><input type="text" id="fa-title"></label>
+        <label class="field"><span>Code</span><input type="text" id="fa-code" list="fa-list" placeholder="e.g. ${esc(prefix)}-114 (optional)" autocomplete="off"></label><datalist id="fa-list">${finCodeOptions('')}</datalist>
+        <label class="field"><span>Link</span><input type="text" id="fa-link" placeholder="Optional"></label>
+        <label class="field"><span>Notes</span><textarea id="fa-notes" rows="2"></textarea></label>`,
+      foot: '<button class="btn" data-c>Cancel</button><button class="btn primary" id="fa-save">Add</button>' });
+    $('[data-c]', m.root).onclick = m.close;
+    $('#fa-save', m.root).onclick = (ev) => busy(ev.currentTarget, async () => {
+      const v = (s2) => $(s2, m.root).value.trim();
+      if (!v('#fa-title')) { toast('Give it a title so you can recognise it later.', 'warning'); return; }
+      const date = v('#fa-date') || today(); const kind = v('#fa-type'); const code = v('#fa-code').toUpperCase();
+      await db.insert('finoggin_uploads', { workspace_id: S.ws.id, video_key: 'manual-' + uuid(), live_date: date, month: date.slice(0, 7), kind, title: v('#fa-title'),
+        code: code || null, code_status: code ? 'Confirmed' : null, status: 'Counted', amount: kind === 'Short' ? Number(st.rate_short ?? 5) : Number(st.rate_video ?? 25),
+        source: 'Manual', link: v('#fa-link') || null, added_on: today(), notes: v('#fa-notes') || null });
+      S.finMonth = date.slice(0, 7); m.close(); toast('Added', 'success');
+    });
+  }
+  async function finTogglePaid(rec, t) {
+    const month = S.finMonth;
+    if (rec && rec.paid) {
+      if (await confirmBox('Unmark ' + monthName(month) + ' as paid?', 'The month will be unlocked so it can be changed.', 'Unmark')) {
+        try { await db.update('finoggin_months', { workspace_id: S.ws.id, month }, { paid: false, paid_on: null }); } catch (e) { fail(e); }
+      }
+      render(); return;
+    }
+    const extra = t.check ? ` ${t.check} upload${t.check === 1 ? ' still needs' : 's still need'} checking and will be locked as ${t.check === 1 ? 'it is' : 'they are'}.` : '';
+    if (!(await confirmBox('Mark ' + monthName(month) + ' as paid?', `Videos: ${t.videos} · Shorts: ${t.shorts} · Total: ${money(t.amount)}. The month will be locked so nothing in it changes by accident.${extra}`, 'Mark paid'))) { render(); return; }
+    const row = { paid: true, paid_on: today(), videos: t.videos, shorts: t.shorts, amount: t.amount };
+    try {
+      if (rec) await db.update('finoggin_months', { workspace_id: S.ws.id, month }, row);
+      else await db.insert('finoggin_months', Object.assign({ workspace_id: S.ws.id, month }, row));
+      toast(monthName(month) + ' marked paid', 'success');
+    } catch (e) { fail(e); }
+    render();
+  }
+  function finSettingsForm() {
+    const st = FIN.st;
+    const m = modal({ title: 'Finoggin settings', narrow: true,
+      body: `<div class="row2"><label class="field"><span>Per video (£)</span><input type="number" step="0.01" id="fs-v" value="${esc(st.rate_video ?? 25)}"></label>
+        <label class="field"><span>Per Short (£)</span><input type="number" step="0.01" id="fs-s" value="${esc(st.rate_short ?? 5)}"></label></div>
+        <label class="check" style="margin:-4px 0 14px"><input type="checkbox" id="fs-apply" checked> Update amounts in months that aren't paid yet</label>
+        <div class="row2"><label class="field"><span>YouTube channel</span><input type="text" id="fs-h" value="${esc(st.channel_handle || '')}" placeholder="@finoggin"></label>
+        <label class="field"><span>Code prefix</span><input type="text" id="fs-p" value="${esc(st.code_prefix || 'FNG')}"></label></div>
+        <label class="field"><span>Drive folder with the ${esc(st.code_prefix || 'FNG')} project folders</span><input type="text" id="fs-d" value="${esc(st.drive_folder_id ? 'https://drive.google.com/drive/folders/' + st.drive_folder_id : '')}"></label>
+        <label class="field"><span>Count uploads from</span><input type="date" id="fs-t" value="${esc(st.track_from || '')}"></label>`,
+      foot: '<button class="btn primary" id="fs-save">Save</button>' });
+    $('#fs-save', m.root).onclick = (ev) => busy(ev.currentTarget, async () => {
+      const num = (s2, d) => { const x = $(s2, m.root).value; return x === '' || !isFinite(Number(x)) ? d : Number(x); };
+      const next = Object.assign({}, st, { rate_video: num('#fs-v', 25), rate_short: num('#fs-s', 5), channel_handle: $('#fs-h', m.root).value.trim(),
+        code_prefix: ($('#fs-p', m.root).value.trim() || 'FNG').toUpperCase(), drive_folder_id: driveId($('#fs-d', m.root).value) || st.drive_folder_id || null, track_from: $('#fs-t', m.root).value || st.track_from });
+      await db.update('finoggin_settings', { workspace_id: S.ws.id }, { settings: next });
+      if ($('#fs-apply', m.root).checked) {
+        const paidMonths = new Set(FIN.months.filter((x) => x.paid).map((x) => x.month));
+        const open = Array.from(new Set(FIN.rows.map((r) => r.month).filter((mo) => mo && !paidMonths.has(mo))));
+        for (const mo of open) for (const k of ['Video', 'Short']) await db.update('finoggin_uploads', { workspace_id: S.ws.id, month: mo, kind: k }, { amount: k === 'Video' ? next.rate_video : next.rate_short });
+      }
+      toast('Saved', 'success'); m.close();
+    });
   }
 
   // ------------------------------------------------------------------ settings
   async function viewSettings(main) {
-    const tabs = [['workspace', 'Workspace and channels'], ['people', 'People and roles']].concat(S.access.app_owner ? [['workspaces', 'Workspaces']] : []);
+    const tabs = [['workspace', 'Workspace and channels'], ['people', 'People and roles'], ['layout', 'Layout']].concat(S.access.app_owner ? [['workspaces', 'Workspaces']] : []);
     if (!tabs.some(([k]) => k === S.settingsTab)) S.settingsTab = 'workspace';
     main.innerHTML = topbar('Settings') + `<div class="seg" style="margin-bottom:16px;flex-wrap:wrap">${tabs.map(([k, l]) => `<button class="${S.settingsTab === k ? 'active' : ''}" data-st="${k}">${esc(l)}</button>`).join('')}</div><div id="set"></div>`;
     $$('[data-st]', main).forEach((b) => { b.onclick = () => { S.settingsTab = b.dataset.st; render(); }; });
     const box = $('#set', main);
     if (S.settingsTab === 'workspace') return settingsWorkspace(box);
     if (S.settingsTab === 'people') return settingsPeople(box);
+    if (S.settingsTab === 'layout') return settingsLayout(box);
     return settingsWorkspaces(box);
+  }
+
+  // What this workspace is set up for: which tabs it has and what things are called, and the idea template.
+  const LAYOUT_TABS = [['ideation', 'Ideation'], ['pipeline', 'Pipeline'], ['editing', 'Editing'], ['myedits', 'My edits'], ['schedule', 'Scheduler'], ['payments', 'Payments'], ['archive', 'Archive'], ['finoggin', 'Finoggin']];
+  const PIPE_GROUPS = [['record', 'Ready to record'], ['production', 'In production'], ['done', 'Completed']];
+  function settingsLayout(box) {
+    const lay = JSON.parse(JSON.stringify(L()));
+    let tpl = JSON.parse(JSON.stringify(briefTpl()));
+    const others = S.workspaces.filter((w) => w.id !== S.ws.id);
+    const draw = () => {
+      const tabs = lay.tabs || {};
+      box.innerHTML = `<div class="notice">Set this workspace up for what it's used for. Anything left blank keeps its usual name. Changes apply to everyone in ${esc(S.ws.name)}.</div>
+      ${others.length ? `<div class="panel"><h3>Start from another workspace</h3><div class="toolbar" style="margin:0"><select id="ly-from">${sel(others.map((w) => [w.id, w.name]), others[0].id)}</select><button class="btn" id="ly-copy">Copy its layout</button><span class="faint small">Copies tabs, names and the idea template. Nothing is saved until you press Save.</span></div></div>` : ''}
+      <div class="panel"><h3>Tabs</h3><div class="ly-grid">${LAYOUT_TABS.map(([k, d]) => `<label class="check"><input type="checkbox" data-tab-on="${k}" ${!(tabs[k] && tabs[k].on === false) ? 'checked' : ''}></label><input type="text" data-tab-label="${k}" value="${esc((tabs[k] && tabs[k].label) || '')}" placeholder="${esc(d)}" aria-label="${esc(d)} tab name">`).join('')}</div>
+        <div class="faint small" style="margin-top:8px">Untick a tab to hide it in this workspace. Settings is always there for admins. Some tabs also depend on the person's role.</div></div>
+      <div class="panel"><h3>Ideation columns</h3><div class="ly-cols">${IDEA_COLS.map(([k, d]) => `<input type="text" data-icol="${k}" value="${esc((lay.idea_cols || {})[k] || '')}" placeholder="${esc(d)}" aria-label="${esc(d)}">`).join('')}</div></div>
+      <div class="panel"><h3>Pipeline columns</h3><div class="ly-cols">${PIPE_GROUPS.map(([k, d]) => `<input type="text" data-grp="${k}" value="${esc((lay.groups || {})[k] || '')}" placeholder="${esc(d)}" aria-label="${esc(d)}">`).join('')}</div></div>
+      <div class="panel"><h3>Stages</h3><div class="ly-grid">${STAGES.map((st) => `${OPTIONAL_STAGES.includes(st) ? `<label class="check" title="Use this stage"><input type="checkbox" data-stg-on="${esc(st)}" ${!(lay.hidden_stages || []).includes(st) ? 'checked' : ''}></label>` : '<span class="check faint" title="Always used">•</span>'}<input type="text" data-stg="${esc(st)}" value="${esc((lay.stages || {})[st] || '')}" placeholder="${esc(st)}" aria-label="${esc(st)}">`).join('')}</div>
+        <div class="faint small" style="margin-top:8px">Rename any stage. Stages with a tick box can be switched off if this workspace doesn't use them; the others drive handovers and reviews, so they always stay.</div></div>
+      <div class="panel"><h3>Idea template</h3><div class="faint small" style="margin:-6px 0 12px">The fields every idea and project brief has in this workspace. Removing a field doesn't delete what's already written in it.</div>
+        <div class="tpl">${tpl.map((f, i) => `<div class="tpl-row"><input type="text" data-tl="${i}" value="${esc(f.label)}" placeholder="Field name" aria-label="Field name"><select data-tt="${i}" aria-label="Field type">${sel(FIELD_TYPES, f.type || 'long')}</select>
+          <button class="btn icon ghost" data-tu="${i}" ${i === 0 ? 'disabled' : ''} aria-label="Move up">${svg('up')}</button><button class="btn icon ghost" data-td="${i}" ${i === tpl.length - 1 ? 'disabled' : ''} aria-label="Move down">${svg('down')}</button><button class="btn icon ghost" data-tx="${i}" aria-label="Remove field">${svg('x')}</button></div>`).join('')}</div>
+        <div class="toolbar" style="margin:10px 0 0"><button class="btn small" id="tpl-add">${svg('plus')}<span>Add field</span></button><button class="btn small ghost" id="tpl-reset">Back to the default fields</button></div></div>
+      <div class="actions"><button class="btn primary" id="ly-save">Save layout</button><button class="btn ghost" id="ly-default">Reset everything to the main layout</button></div>`;
+      const grab = () => {
+        const t = {};
+        $$('[data-tab-on]', box).forEach((c) => { const k = c.dataset.tabOn; const lbl = $(`[data-tab-label="${k}"]`, box).value.trim(); t[k] = Object.assign({}, c.checked ? {} : { on: false }, lbl ? { label: lbl } : {}); if (!Object.keys(t[k]).length) delete t[k]; });
+        lay.tabs = t;
+        const map = (attr) => Object.fromEntries($$(`[${attr}]`, box).map((i) => [i.getAttribute(attr), i.value.trim()]).filter(([, v]) => v));
+        lay.idea_cols = map('data-icol'); lay.groups = map('data-grp'); lay.stages = map('data-stg');
+        lay.hidden_stages = $$('[data-stg-on]', box).filter((c) => !c.checked).map((c) => c.dataset.stgOn);
+        tpl = tpl.map((f, i) => Object.assign({}, f, { label: $(`[data-tl="${i}"]`, box).value.trim(), type: $(`[data-tt="${i}"]`, box).value }));
+      };
+      const redraw = () => { grab(); draw(); };
+      $$('[data-tu]', box).forEach((b) => { b.onclick = () => { grab(); const i = +b.dataset.tu; [tpl[i - 1], tpl[i]] = [tpl[i], tpl[i - 1]]; draw(); }; });
+      $$('[data-td]', box).forEach((b) => { b.onclick = () => { grab(); const i = +b.dataset.td; [tpl[i + 1], tpl[i]] = [tpl[i], tpl[i + 1]]; draw(); }; });
+      $$('[data-tx]', box).forEach((b) => { b.onclick = () => { grab(); tpl.splice(+b.dataset.tx, 1); draw(); }; });
+      $('#tpl-add', box).onclick = () => { grab(); tpl.push({ key: '', label: '', type: 'long' }); draw(); const ins = $$('[data-tl]', box); ins[ins.length - 1].focus(); };
+      $('#tpl-reset', box).onclick = () => { grab(); tpl = JSON.parse(JSON.stringify(DEFAULT_BRIEF)); draw(); };
+      const cp = $('#ly-copy', box); if (cp) cp.onclick = () => {
+        const w = S.workspaces.find((x) => x.id === $('#ly-from', box).value); const ws = (w && w.settings) || {};
+        Object.keys(lay).forEach((k) => delete lay[k]); Object.assign(lay, JSON.parse(JSON.stringify(ws.layout || {})));
+        tpl = JSON.parse(JSON.stringify(Array.isArray(ws.brief_template) && ws.brief_template.length ? ws.brief_template : DEFAULT_BRIEF));
+        draw(); toast('Copied from ' + w.name + '. Press Save to keep it.', 'success');
+      };
+      $('#ly-default', box).onclick = async () => {
+        if (!(await confirmBox('Reset the layout?', 'All tabs come back with their usual names, and the idea template goes back to Idea, Draft package, Recording notes and Inspiration.', 'Reset'))) return;
+        try { await saveWsSettings({ layout: {}, brief_template: null }); toast('Layout reset', 'success'); renderNav(); render(); } catch (e) { fail(e); }
+      };
+      $('#ly-save', box).onclick = (e) => busy(e.currentTarget, async () => {
+        grab();
+        const used = new Set();
+        const slug = (t) => t.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '').slice(0, 40) || 'field';
+        const clean = tpl.filter((f) => f.label).map((f) => {
+          let key = f.key || slug(f.label); let n = 2; const base = key;
+          while (used.has(key)) key = base + '_' + n++;
+          used.add(key); return { key, label: f.label, type: f.type || 'long' };
+        });
+        if (!clean.length) { toast('Keep at least one field in the idea template.', 'warning'); return; }
+        await saveWsSettings({ layout: lay, brief_template: clean });
+        toast('Layout saved', 'success'); renderNav(); render();
+      });
+    };
+    draw();
   }
   function settingsWorkspace(box) {
     box.innerHTML = `<div class="panel"><h3>Workspace</h3><div class="row2"><label class="field"><span>Name</span><input type="text" id="w-name" value="${esc(S.ws.name)}"></label>
@@ -863,17 +1515,44 @@
   }
   async function settingsWorkspaces(box) {
     const all = await db.list('workspaces', { order: [['created_at', true]] });
-    box.innerHTML = `<div class="list">${all.map((w) => `<div class="item" style="cursor:default"><div class="main"><div class="title">${esc(w.name)}</div><div class="sub">${w.id === S.ws.id ? 'You\'re in this one' : 'You can open it as the app owner'}</div></div>${w.id === S.ws.id ? '' : `<button class="btn small" data-ow="${w.id}">Open</button>`}</div>`).join('')}</div>
+    S.workspaces = all;
+    box.innerHTML = `<div class="list">${all.map((w) => `<div class="item" style="cursor:default"><div class="main"><div class="title">${esc(w.name)}</div><div class="sub">${w.id === S.ws.id ? 'You\'re in this one' : 'You can open it as the app owner'}</div></div>${w.id === S.ws.id ? '' : `<button class="btn small" data-ow="${w.id}">Open</button>`}<button class="btn small ghost danger" data-dw="${w.id}">${svg('trash')}<span>Delete</span></button></div>`).join('')}</div>
       <div class="panel" style="margin-top:16px"><h3>New workspace</h3><div class="row2"><label class="field"><span>Name</span><input type="text" id="nw-name" placeholder="Production work"></label><label class="field"><span>Admin's Google email</span><input type="email" id="nw-admin" placeholder="name@gmail.com"></label></div>
-        <button class="btn primary" id="nw-go">Create workspace</button><div class="faint small" style="margin-top:8px">The admin runs it: they add their own channels and people. You can always open it to help.</div></div>`;
+        <label class="field"><span>Layout</span><select id="nw-layout">${sel([['', 'The main layout']].concat(all.map((w) => [w.id, 'Same as ' + w.name])), '')}</select></label>
+        <button class="btn primary" id="nw-go">Create workspace</button><div class="faint small" style="margin-top:8px">The admin runs it: they add their own channels and people. You can change its tabs and idea template in Settings → Layout once you open it, and you can always open it to help.</div></div>`;
     $$('[data-ow]', box).forEach((b) => { b.onclick = () => openWorkspace(b.dataset.ow); });
+    $$('[data-dw]', box).forEach((b) => { b.onclick = () => deleteWorkspace(all.find((w) => w.id === b.dataset.dw)); });
     $('#nw-go', box).onclick = (e) => busy(e.currentTarget, async () => {
       const n = $('#nw-name', box).value.trim(); if (!n) { toast('Give the workspace a name.', 'warning'); return; }
       const em = $('#nw-admin', box).value.trim() || null;
-      await db.rpc('create_workspace', { p_name: n, p_admin_email: em });
+      const newId = await db.rpc('create_workspace', { p_name: n, p_admin_email: em });
       S.workspaces = await db.list('workspaces', { order: [['created_at', true]] });
+      const from = S.workspaces.find((w) => w.id === $('#nw-layout', box).value);
+      if (from && newId) { const fs = from.settings || {}; await saveWsSettings({ layout: fs.layout || {}, brief_template: fs.brief_template || null }, newId); }
       $('#ws-select').innerHTML = S.workspaces.map((w) => `<option value="${esc(w.id)}" ${w.id === S.ws.id ? 'selected' : ''}>${esc(w.name)}</option>`).join('');
       toast('Workspace created', 'success'); render();
+    });
+  }
+  function deleteWorkspace(w) {
+    if (!w || !S.access.app_owner) return;
+    const m = modal({ title: 'Delete ' + w.name + '?', narrow: true, focus: true,
+      body: `<p style="margin-top:0">This permanently deletes the <b>${esc(w.name)}</b> workspace: its channels, ideas, projects, payments, Finoggin data, uploaded images and PDFs, and who's in it. It can't be undone.</p>
+        <p class="muted small">Drive folders, YouTube and Google Sheets aren't touched. People in it keep their GlitchGrid sign-in and any other workspaces.</p>
+        <label class="field"><span>Type the workspace name to confirm</span><input type="text" id="dw-name" autocomplete="off" placeholder="${esc(w.name)}"></label>`,
+      foot: '<button class="btn" data-c>Cancel</button><button class="btn danger" id="dw-go" disabled>Delete workspace</button>' });
+    const inp = $('#dw-name', m.root); const go = $('#dw-go', m.root);
+    inp.oninput = () => { go.disabled = inp.value.trim() !== w.name.trim(); };
+    $('[data-c]', m.root).onclick = m.close;
+    go.onclick = (e) => busy(e.currentTarget, async () => {
+      if (inp.value.trim() !== w.name.trim()) return;
+      try { const files = await listFiles(w.id); if (files.length) await removeFiles(files); } catch (er) { console.warn('files', er); }
+      await db.remove('workspaces', { id: w.id });
+      S.workspaces = await db.list('workspaces', { order: [['created_at', true]] });
+      m.root.remove(); S.modalOpen = false;
+      toast(w.name + ' deleted', 'success');
+      if (!S.workspaces.length) { location.reload(); return; }
+      if (w.id === S.ws.id) { localStorage.removeItem('gg.ws'); await openWorkspace(S.workspaces[0].id); }
+      else { $('#ws-select').innerHTML = S.workspaces.map((x) => `<option value="${esc(x.id)}" ${x.id === S.ws.id ? 'selected' : ''}>${esc(x.name)}</option>`).join(''); render(); }
     });
   }
 
