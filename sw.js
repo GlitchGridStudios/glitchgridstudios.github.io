@@ -1,6 +1,6 @@
 // GlitchGrid service worker: keeps the app shell available offline and loads fast.
 // Data always comes live from Supabase (other origins are never cached here).
-const CACHE = 'glitchgrid-v5';
+const CACHE = 'glitchgrid-v6';
 const SHELL = ['./', 'index.html', 'styles.css?v=8', 'app.js?v=8', 'config.js?v=8', 'manifest.webmanifest',
   'icons/logo.png', 'icons/icon-192.png', 'icons/favicon.png'];
 

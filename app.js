@@ -14,7 +14,10 @@
   const IDEA_COLS = [['new', 'New ideas'], ['pending', 'Pending approval'], ['prep', 'Preparation'], ['ready', 'Ready']];
   const STATUS_LABEL = { none: 'No approval', pending: 'Pending approval', single: 'Single approved', double: 'Double approved', feedback: 'Feedback provided' };
   const EDIT_LABEL = { not_started: 'Not started', in_progress: 'In progress', pending_review: 'Pending review', adjustments: 'Adjustments', complete: 'Complete' };
-  const ROLE_LABEL = { owner: 'Owner', admin: 'Admin', production_manager: 'Production manager', editor: 'Editor', member: 'Member' };
+  const ROLE_LABEL = { owner: 'Owner', admin: 'Admin', production_manager: 'Production manager', editor: 'Editor', contributor: 'Contributor', member: 'Member' };
+  const ACCESS_LEVELS = ['admin', 'production_manager', 'editor', 'contributor', 'member'];
+  const TASK_STATUS = { todo: 'To do', in_progress: 'In progress', review: 'Waiting for review', changes: 'Changes requested', done: 'Done' };
+  const TASK_COLS = [['todo', 'To do'], ['in_progress', 'In progress'], ['changes', 'Changes requested'], ['review', 'Waiting for review'], ['done', 'Done']];
   // The idea brief. Each workspace can change this template in Settings → Layout.
   const DEFAULT_BRIEF = [{ key: 'idea', label: 'Idea', type: 'long' }, { key: 'draft_package', label: 'Draft package', type: 'long' },
     { key: 'recording_notes', label: 'Recording notes', type: 'long' }, { key: 'inspiration', label: 'Inspiration', type: 'long' }];
@@ -26,6 +29,7 @@
     channels: [], members: [], profiles: {}, ideas: [], votes: [], projects: [],
     view: null, channel: 'all', ideaCol: 'pending', pipeCol: 'record', pipeTab: 'board', editsFilter: 'active', settingsTab: 'workspace',
     finMonth: null, modalOpen: false, rt: null,
+    tasks: [], roles: [], memberRoles: [], taskTypes: [], taskType: 'all', taskWho: 'all', payView: 'editing',
   };
 
   // ------------------------------------------------------------------ helpers
@@ -261,6 +265,9 @@
     pipeline: '<rect x="3" y="4" width="5" height="16" rx="1"/><rect x="10" y="4" width="5" height="10" rx="1"/><rect x="17" y="4" width="4" height="13" rx="1"/>',
     editing: '<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0M16 4.5a3.5 3.5 0 0 1 0 7M21.5 20a6.5 6.5 0 0 0-4-6"/>',
     myedits: '<path d="m15 5 4 4L8 20H4v-4z"/>',
+    mytasks: '<path d="M9 11l3 3 8-8"/><path d="M20 12v6a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h9"/>',
+    tasks: '<rect x="3" y="4" width="7" height="7" rx="1.5"/><rect x="14" y="4" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><path d="m14 17.5 2 2 4-4"/>',
+    bolt: '<path d="M13 2 4 14h7l-1 8 9-12h-7z"/>',
     schedule: '<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M16 3v4M8 3v4M3 11h18"/>',
     payments: '<rect x="2" y="6" width="20" height="13" rx="2"/><path d="M2 10h20"/>',
     archive: '<rect x="3" y="4" width="18" height="5" rx="1"/><path d="M5 9v10h14V9M10 13h4"/>',
@@ -281,6 +288,8 @@
     { id: 'pipeline', label: 'Pipeline', show: () => can('projects_view') },
     { id: 'editing', label: 'Editing', show: () => can('editing_manage') || can('review') },
     { id: 'myedits', label: 'My edits', show: () => S.access && (S.access.role === 'editor' || S.projects.some((p) => p.assigned_editor === uid())) },
+    { id: 'mytasks', label: 'My tasks', show: () => can('my_tasks') && ((S.tasks || []).some((t) => t.assignee === uid()) || ((S.access && S.access.job_roles) || []).length > 0) },
+    { id: 'tasks', label: 'Tasks', show: () => can('tasks_manage') && (S.taskTypes || []).length > 0 },
     { id: 'schedule', label: 'Scheduler', show: () => can('schedule_view') },
     { id: 'payments', label: 'Payments', show: () => can('payments_view') },
     { id: 'archive', label: 'Archive', show: () => can('projects_view') },
@@ -374,7 +383,13 @@
       db.list('workspace_members', { eq: { workspace_id: ws } }),
     ]);
     S.channels = channels; S.members = members;
-    const ids = Array.from(new Set(members.map((m) => m.user_id).concat([uid()])));
+    const [roles, memberRoles, taskTypes] = await Promise.all([
+      db.list('roles', { eq: { workspace_id: ws }, order: [['sort', true], ['name', true]] }).catch(() => []),
+      db.list('member_roles', { eq: { workspace_id: ws } }).catch(() => []),
+      db.list('task_types', { eq: { workspace_id: ws }, order: [['sort', true], ['name', true]] }).catch(() => []),
+    ]);
+    S.roles = roles; S.memberRoles = memberRoles; S.taskTypes = taskTypes;
+    const ids = Array.from(new Set(members.map((m) => m.user_id).concat(memberRoles.map((m) => m.user_id), [uid()])));
     const profs = await db.list('profiles', { in: { id: ids } });
     const owners = await db.list('profiles', { eq: { is_app_owner: true } }).catch(() => []);
     profs.concat(owners).forEach((p) => { S.profiles[p.id] = p; });
@@ -385,8 +400,9 @@
     const tasks = [];
     tasks.push(can('ideas_view') ? db.list('ideas', { eq: { workspace_id: ws }, order: [['position', false]] }) : Promise.resolve([]));
     tasks.push(db.list('projects', { eq: { workspace_id: ws, archived: false }, order: [['code', true]] }));
-    const [ideas, projects] = await Promise.all(tasks);
-    S.ideas = ideas; S.projects = projects;
+    tasks.push(can('my_tasks') || can('tasks_manage') || can('projects_view') ? db.list('tasks', { eq: { workspace_id: ws }, order: [['created_at', true]] }).catch(() => []) : Promise.resolve([]));
+    const [ideas, projects, taskRows] = await Promise.all(tasks);
+    S.ideas = ideas; S.projects = projects; S.tasks = taskRows;
     S.votes = ideas.length ? await db.list('idea_votes', { in: { idea_id: ideas.map((i) => i.id) } }) : [];
   }
 
@@ -405,6 +421,7 @@
         .on('postgres_changes', { event: '*', schema: 'public', table: 'ideas', filter: f }, scheduleRefresh)
         .on('postgres_changes', { event: '*', schema: 'public', table: 'projects', filter: f }, scheduleRefresh)
         .on('postgres_changes', { event: '*', schema: 'public', table: 'idea_votes' }, scheduleRefresh)
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'tasks', filter: f }, scheduleRefresh)
         .subscribe();
     } catch (e) { console.warn('live updates unavailable', e); }
   }
@@ -412,6 +429,8 @@
   // ------------------------------------------------------------------ shell
   function badge(id) {
     if (id === 'editing') return S.projects.filter((p) => p.edit_status === 'pending_review').length;
+    if (id === 'mytasks') return (S.tasks || []).filter((t) => t.assignee === uid() && ['todo', 'changes'].includes(t.status)).length;
+    if (id === 'tasks') return (S.tasks || []).filter((t) => t.status === 'review').length;
     if (id === 'myedits') return S.projects.filter((p) => p.assigned_editor === uid() && ['not_started', 'adjustments'].includes(p.edit_status)).length;
     return 0;
   }
@@ -443,7 +462,7 @@
   function render() {
     const main = $('#main');
     if (!S.view) { main.innerHTML = topbar(S.ws.name) + '<div class="empty">There is nothing here for your role yet.</div>'; return; }
-    const fn = { ideation: viewIdeation, pipeline: viewPipeline, editing: viewEditing, myedits: viewMyEdits, schedule: viewSchedule, payments: viewPayments, archive: viewArchive, finoggin: viewFinoggin, settings: viewSettings }[S.view];
+    const fn = { ideation: viewIdeation, pipeline: viewPipeline, editing: viewEditing, myedits: viewMyEdits, mytasks: viewMyTasks, tasks: viewTasks, schedule: viewSchedule, payments: viewPayments, archive: viewArchive, finoggin: viewFinoggin, settings: viewSettings }[S.view];
     try { Promise.resolve(fn(main)).catch(fail); } catch (e) { fail(e); }
   }
 
@@ -603,6 +622,12 @@
     let t = ACTION_TEXT[a.action] || a.action;
     if (a.action === 'moved') t = `moved it to ${colName(a.detail.to)}`;
     if (a.action === 'stage') t = `moved it to ${stLabel(a.detail.to)}${a.detail.forced ? ' (completed anyway)' : ''}`;
+    if (a.action.startsWith('task ')) {
+      const ty = (a.detail && a.detail.type) || 'task';
+      t = { 'task created': `made the ${ty} task${a.detail && a.detail.auto ? ' (automation: ' + a.detail.auto + ')' : ''}${a.detail && a.detail.assignee ? ' for ' + name(a.detail.assignee) : ''}`, 'task started': `started the ${ty} task`,
+        'task submitted': `submitted the ${ty} for review`, 'task done': `marked the ${ty} done`, 'task changes': `asked for changes to the ${ty}`, 'task reopened': `reopened the ${ty} task` }[a.action] || a.action;
+    }
+    if (a.action === 'automation alert') t = `automation "${(a.detail && a.detail.auto) || ''}" ran`;
     if (a.action === 'scheduled') t = `scheduled it for ${fmtDate(a.detail.date)}`;
     if (a.action === 'uploaded') t = a.detail.auto ? `found it live on YouTube (${fmtDate(a.detail.date)})` : `marked it live on ${fmtDate(a.detail.date)}`;
     if (a.action === 'editor changed' || a.action === 'handed to editor') t += a.detail.editor ? ` (${name(a.detail.editor)})` : '';
@@ -790,6 +815,9 @@
           <div class="section-label">Shorts</div>
           <div class="list" style="margin-bottom:10px">${kids.map((k) => `<button class="item" data-kid="${esc(k.id)}" style="text-align:left;color:inherit;font:inherit"><div class="main"><div class="title"><span class="pid">${esc(k.code)}</span> ${esc(k.title)}</div><div class="sub">${stageChip(stLabel(k.stage))}${k.scheduled_for ? ' · ' + esc(fmtDate(k.scheduled_for)) : ''}</div></div>${esChip(k.edit_status)}</button>`).join('') || '<div class="faint small">No Shorts yet.</div>'}</div>
           ${edit ? '<button class="btn small" id="p-addshort">' + svg('plus') + ' Add Short</button>' : ''}
+          ${(S.taskTypes || []).length || tasksOn(p.id).length ? `<div class="section-label">Tasks</div>
+            <div class="list" style="margin-bottom:10px">${tasksOn(p.id).map((tk) => `<button class="item" data-ptask="${esc(tk.id)}" style="text-align:left;color:inherit;font:inherit"><div class="main"><div class="title">${ttChip(tk)} ${esc(tk.title)}</div><div class="sub">${tk.assignee ? esc(name(tk.assignee)) : 'No one yet'}${tk.due_date ? ' · due ' + esc(fmtDate(tk.due_date)) : ''}</div></div>${tStatusChip(tk.status)}</button>`).join('') || '<div class="faint small">No tasks yet.</div>'}</div>
+            ${can('tasks_manage') && (S.taskTypes || []).length ? '<button class="btn small" id="p-addtask">' + svg('plus') + ' Add task</button>' : ''}` : ''}
           <div class="section-label">Comments</div>
           <div class="comments">${commentsHtml(comments)}</div>
           ${commentBox('p-cmt')}
@@ -859,6 +887,8 @@
           edit_status: PRE_EDIT.includes(p.stage) || !p.assigned_editor ? null : 'not_started', created_by: uid() });
         toast('Short added', 'success'); await reload();
       });
+      $$('[data-ptask]', b).forEach((k) => { k.onclick = () => { m.root.remove(); S.modalOpen = false; openTask(k.dataset.ptask); }; });
+      const at = $('#p-addtask', b); if (at) at.onclick = () => { m.root.remove(); S.modalOpen = false; newTask(id); };
       $$('[data-kid]', b).forEach((k) => { k.onclick = () => { m.root.remove(); S.modalOpen = false; openProject(k.dataset.kid); }; });
     };
     draw().catch(fail);
@@ -919,6 +949,169 @@
     $$('[data-assign]', main).forEach((s) => { s.onchange = async () => { if (!s.value) return; try { await db.rpc('set_project_editor', { p_project: s.dataset.assign, p_editor: s.value }); toast('Editor assigned', 'success'); await refresh(); } catch (e) { fail(e); } }; });
   }
 
+  // ------------------------------------------------------------------ tasks (thumbnails and anything else a role does)
+  const taskType = (id) => (S.taskTypes || []).find((t) => t.id === id) || { name: 'Task', color: '#9095a3' };
+  const roleById = (id) => (S.roles || []).find((r) => r.id === id) || null;
+  const roleMembers = (rid) => (S.memberRoles || []).filter((m) => m.role_id === rid).map((m) => m.user_id);
+  const userRoles = (u) => (S.memberRoles || []).filter((m) => m.user_id === u).map((m) => roleById(m.role_id)).filter(Boolean);
+  const tStatusChip = (st) => `<span class="chip ts-${esc(st)}">${esc(TASK_STATUS[st] || st)}</span>`;
+  const ttChip = (t) => `<span class="chip lg tchip" style="--tc:${esc(taskType(t.task_type_id).color)}">${esc(taskType(t.task_type_id).name)}</span>`;
+  const projOf = (t) => t.project_id ? (S.projects.find((p) => p.id === t.project_id) || null) : null;
+  const tasksOn = (pid) => (S.tasks || []).filter((t) => t.project_id === pid);
+  const dueText = (t) => !t.due_date ? '' : (t.status !== 'done' && String(t.due_date).slice(0, 10) < today() ? `<span class="small" style="color:var(--danger)">Overdue · ${esc(fmtDate(t.due_date))}</span>` : `<span class="muted small">Due ${esc(fmtDate(t.due_date))}</span>`);
+  const taskCard = (t, opts) => {
+    const p = projOf(t);
+    return `<button class="tcard task" data-task="${t.id}" style="--tc:${esc(taskType(t.task_type_id).color)}">
+      <span class="foot" style="color:inherit">${p ? `<span class="pid">${esc(p.code)}</span>` : ''}${tStatusChip(t.status)}</span>
+      <span class="t">${esc(p ? p.title : t.title)}</span>
+      <span class="chips">${ttChip(t)}${p ? typeChip(p.format) : ''}${dueText(t)}</span>
+      ${opts && opts.who ? `<span class="foot">${t.assignee ? who(t.assignee) : '<span class="faint">Unassigned</span>'}</span>` : ''}</button>`;
+  };
+
+  // My tasks: the person's own work, grouped by what needs doing.
+  function viewMyTasks(main) {
+    const mine = (S.tasks || []).filter((t) => t.assignee === uid());
+    const open = mine.filter((t) => t.status !== 'done');
+    const group = (title, list, hint) => `<div class="section-label">${title} · ${list.length}</div>${list.length ? `<div class="task-grid">${list.map((t) => taskCard(t)).join('')}</div>` : `<div class="faint small" style="margin-bottom:12px">${hint}</div>`}`;
+    const by = (st) => open.filter((t) => st.includes(t.status)).sort((a, b) => String(a.due_date || '9').localeCompare(String(b.due_date || '9')));
+    const done = mine.filter((t) => t.status === 'done').sort((a, b) => String(b.date_completed || '').localeCompare(String(a.date_completed || ''))).slice(0, 12);
+    const myRoles = userRoles(uid());
+    main.innerHTML = topbar(viewTitle('mytasks', 'My tasks'))
+      + `${myRoles.length ? `<div class="chips" style="display:flex;gap:6px;margin:-6px 0 14px;flex-wrap:wrap">${myRoles.map((r) => `<span class="chip lg tchip" style="--tc:${esc(r.color)}">${esc(r.name)}</span>`).join('')}</div>` : ''}`
+      + `<div class="stats"><div class="stat"><div class="k">To do</div><div class="v">${by(['todo']).length}</div></div><div class="stat"><div class="k">Changes asked</div><div class="v">${by(['changes']).length}</div></div><div class="stat"><div class="k">In progress</div><div class="v">${by(['in_progress']).length}</div></div><div class="stat"><div class="k">Waiting for review</div><div class="v">${by(['review']).length}</div></div></div>`
+      + group('Needs you', by(['changes', 'todo', 'in_progress']), 'Nothing to do right now. New tasks appear here when they\'re given to you.')
+      + group('Waiting for review', by(['review']), 'Nothing waiting for review.')
+      + (done.length ? group('Recently done', done, '') : '');
+    $$('[data-task]', main).forEach((b) => { b.onclick = () => openTask(b.dataset.task); });
+  }
+
+  // Tasks board for whoever manages tasks: every task by status, filtered by type and person.
+  function viewTasks(main) {
+    const types = S.taskTypes || [];
+    const people = Array.from(new Set((S.tasks || []).map((t) => t.assignee).filter(Boolean)));
+    let list = (S.tasks || []).filter((t) => (S.taskType === 'all' || t.task_type_id === S.taskType) && (S.taskWho === 'all' || (S.taskWho === 'none' ? !t.assignee : t.assignee === S.taskWho)));
+    list = list.filter((t) => { const p = projOf(t); return !p || inChannel(p); });
+    const recent = addDays(today(), -30);
+    main.innerHTML = topbar(viewTitle('tasks', 'Tasks'), `<button class="btn primary" id="t-new">${svg('plus')}<span>New task</span></button>`) + chanBar()
+      + `<div class="toolbar" style="flex-wrap:wrap"><div class="seg">${[['all', 'All types']].concat(types.map((t) => [t.id, t.name])).map(([k, l]) => `<button class="${S.taskType === k ? 'active' : ''}" data-tt="${k}">${esc(l)}</button>`).join('')}</div>
+        <select id="t-who" style="width:auto">${sel([['all', 'Everyone'], ['none', 'Unassigned']].concat(people.map((u) => [u, name(u)])), S.taskWho)}</select></div>`
+      + `<div class="board-wrap"><div class="board tasks-board">${TASK_COLS.map(([k, l]) => { const items = list.filter((t) => t.status === k && (k !== 'done' || String(t.date_completed || '') >= recent));
+          return `<section class="col show"><div class="col-head"><h2>${esc(l)}<span class="n">${items.length}</span></h2></div>${items.map((t) => taskCard(t, { who: true })).join('') || '<div class="faint small" style="padding:6px 4px">Nothing here</div>'}</section>`; }).join('')}</div></div>
+      <div class="faint small" style="margin-top:8px">Done shows the last 30 days.</div>`;
+    bindChanBar(main);
+    $$('[data-tt]', main).forEach((b) => { b.onclick = () => { S.taskType = b.dataset.tt; render(); }; });
+    $('#t-who', main).onchange = (e) => { S.taskWho = e.target.value; render(); };
+    $('#t-new', main).onclick = () => newTask(null);
+    $$('[data-task]', main).forEach((b) => { b.onclick = () => openTask(b.dataset.task); });
+  }
+
+  // Make a task by hand (from the Tasks board or a project).
+  function newTask(projectId) {
+    const types = S.taskTypes || [];
+    if (!types.length) { toast('Add a task type first in Settings → Roles and automations.', 'warning'); return; }
+    const projs = S.projects.filter((p) => !p.paused).sort((a, b) => a.code.localeCompare(b.code, undefined, { numeric: true }));
+    const m = modal({ title: 'New task', narrow: true, focus: true,
+      body: `<label class="field"><span>Type</span><select id="nt-type">${sel(types.map((t) => [t.id, t.name]), types[0].id)}</select></label>
+        <label class="field"><span>Video</span><select id="nt-proj">${sel([['', 'Not for a video']].concat(projs.map((p) => [p.id, p.code + ' · ' + p.title])), projectId || '')}</select></label>
+        <label class="field"><span>Title</span><input type="text" id="nt-title" placeholder="Filled in from the type and video"></label>
+        <div class="row2"><label class="field"><span>Give it to</span><select id="nt-who"></select></label><label class="field"><span>Due</span><input type="date" id="nt-due"></label></div>
+        <label class="field"><span>Instructions</span><textarea id="nt-notes" rows="3"></textarea></label>`,
+      foot: '<button class="btn" data-c>Cancel</button><button class="btn primary" id="nt-go">Create task</button>' });
+    const typeSel = $('#nt-type', m.root);
+    const fill = () => {
+      const tt = taskType(typeSel.value);
+      const pool = tt.role_id ? roleMembers(tt.role_id) : [];
+      const everyone = Array.from(new Set(pool.concat(S.members.map((x) => x.user_id))));
+      $('#nt-who', m.root).innerHTML = sel([['', 'No one yet']].concat(everyone.map((u) => [u, name(u) + (pool.includes(u) ? ' · ' + (roleById(tt.role_id) || {}).name : '')])), pool[0] || '');
+      if (!$('#nt-notes', m.root).value) $('#nt-notes', m.root).value = tt.instructions || '';
+    };
+    typeSel.onchange = fill; fill();
+    $('[data-c]', m.root).onclick = m.close;
+    $('#nt-go', m.root).onclick = (e) => busy(e.currentTarget, async () => {
+      const tt = taskType(typeSel.value); const pid = $('#nt-proj', m.root).value || null; const p = pid ? S.projects.find((x) => x.id === pid) : null;
+      await db.insert('tasks', { workspace_id: S.ws.id, project_id: pid, task_type_id: tt.id, title: $('#nt-title', m.root).value.trim() || (tt.name + (p ? ' · ' + p.code : '')),
+        assignee: $('#nt-who', m.root).value || null, due_date: $('#nt-due', m.root).value || null, notes: $('#nt-notes', m.root).value.trim() || null, created_by: uid() });
+      toast('Task created', 'success'); m.close(); await loadWork();
+    });
+  }
+
+  // One task: what to do, what was made, the review, and a conversation.
+  async function openTask(id) {
+    let t = (S.tasks || []).find((x) => x.id === id); if (!t) return;
+    const m = modal({ title: t.title, wide: true, body: '<div class="loading"><div class="spinner"></div></div>' });
+    let editing = false;
+    const draw = async () => {
+      t = (S.tasks || []).find((x) => x.id === id); if (!t) { m.close(); return; }
+      const [comments, activity] = await Promise.all([
+        db.list('comments', { eq: { task_id: id }, order: [['created_at', true]] }).catch(() => []),
+        db.list('activity', { eq: { task_id: id }, order: [['created_at', false]], limit: 20 }).catch(() => []),
+      ]);
+      const tt = taskType(t.task_type_id); const p = projOf(t);
+      const mgr = can('tasks_manage'); const mine = t.assignee === uid();
+      const canWork = mine || mgr;
+      const pool = tt.role_id ? roleMembers(tt.role_id) : [];
+      const everyone = Array.from(new Set(pool.concat(S.members.map((x) => x.user_id), t.assignee ? [t.assignee] : [])));
+      const actions = [];
+      if (mine && t.status === 'todo') actions.push('<button class="btn" data-ts="in_progress">Start</button>');
+      if (mine && ['todo', 'in_progress', 'changes'].includes(t.status)) actions.push(`<button class="btn primary" data-ts="review">${tt.needs_review ? 'Submit for review' : 'Mark done'}</button>`);
+      if (mgr && t.status === 'review') actions.push('<button class="btn primary" data-ts="done">Approve</button><button class="btn" id="tk-changes">Request changes</button>');
+      if (mgr && !mine && ['todo', 'in_progress', 'changes'].includes(t.status)) actions.push('<button class="btn ghost" data-ts="done">Mark done</button>');
+      if (mgr && t.status === 'done') actions.push('<button class="btn ghost" data-ts="todo">Reopen</button>');
+      const lastFeedback = comments.filter((c) => c.kind === 'feedback').pop();
+      m.body.innerHTML = `
+        <div class="handover ${t.status === 'review' ? 'attn' : ''}" style="${t.status === 'review' ? 'border-color:var(--attention-border)' : ''}"><div>${ttChip(t)} ${tStatusChip(t.status)}
+          <div class="muted small" style="margin-top:6px">${t.status === 'review' ? `Submitted ${esc(fmtWhen(t.submitted_at))} by ${esc(name(t.assignee))}` : t.status === 'changes' ? 'Changes were requested. Update it and submit again.' : t.status === 'done' ? 'Done ' + esc(fmtDate(t.date_completed)) : tt.needs_review ? 'Submit it when it\'s ready; it\'s then reviewed.' : 'Mark it done when it\'s finished.'}</div></div>${actions.join('')}</div>
+        ${t.status === 'changes' && lastFeedback ? `<div class="adj"><h4>Changes requested</h4><div class="rich">${rich(lastFeedback.body)}</div></div>` : ''}
+        <div class="split"><div class="a">
+          <div class="section-label" style="margin-top:0">Instructions</div><div class="note rich" style="margin-bottom:14px">${t.notes ? rich(t.notes) : '<span class="faint">—</span>'}</div>
+          <div class="section-label" style="display:flex;align-items:center">What was made<span class="grow"></span>${canWork && !editing && t.status !== 'done' ? `<button class="btn small" id="tk-edit">${svg('edit')}<span>${t.result ? 'Edit' : 'Add'}</span></button>` : ''}</div>
+          ${editing ? `<div class="field"><textarea id="tk-result" rows="5" data-rich placeholder="Add the files: paste or drop images here, or links">${esc(t.result || '')}</textarea><div class="ta-preview"></div>
+              <div class="ftools"><button type="button" class="btn small ghost" id="tk-img">${svg('image')}<span>Add image</span></button><span class="faint small">Images, links and notes</span></div></div>
+              <div class="actions" style="margin:-4px 0 18px"><button class="btn primary" id="tk-save">Save</button><button class="btn" id="tk-cancel">Cancel</button></div>`
+            : `<div class="note rich tk-result" style="margin-bottom:14px">${t.result ? rich(t.result) : '<span class="faint">Nothing added yet.</span>'}</div>`}
+          <div class="section-label">Comments</div>
+          <div class="comments">${commentsHtml(comments)}</div>
+          ${commentBox('tk-cmt')}<button class="btn" id="tk-comment">Comment</button>
+        </div><div class="b">
+          <div class="panel"><div class="meta-list">
+            ${p ? `<div><span>Video</span><button class="linklike" id="tk-proj"><span class="pid">${esc(p.code)}</span> ${esc(p.title)}</button></div><div><span>Channel</span>${chanChip(p.channel_id)}</div><div><span>Format</span>${typeChip(p.format)}</div>${p.scheduled_for ? `<div><span>Goes live</span>${esc(fmtDate(p.scheduled_for))}</div>` : ''}${p.drive_folder_url ? `<div><span>Drive folder</span><a href="${esc(p.drive_folder_url)}" target="_blank" rel="noopener">${svg('folder')} Open</a></div>` : ''}` : ''}
+            <div><span>Done by</span>${mgr ? `<select id="tk-who" class="mini" style="max-width:170px">${sel([['', 'No one yet']].concat(everyone.map((u) => [u, name(u)])), t.assignee || '')}</select>` : (t.assignee ? who(t.assignee) : '<span class="faint">No one yet</span>')}</div>
+            <div><span>Due</span>${mgr ? `<input type="date" id="tk-due" value="${esc(t.due_date ? String(t.due_date).slice(0, 10) : '')}">` : esc(fmtDate(t.due_date) || '—')}</div>
+            ${(mgr || can('payments_view')) && (t.amount != null || tt.pay_rate) ? `<div><span>Pay</span>${money(t.amount != null ? t.amount : (p && p.format === 'Short' && tt.pay_rate_short != null ? tt.pay_rate_short : tt.pay_rate))}${t.payment_id ? ' <span class="faint small">paid</span>' : ''}</div>` : ''}
+          </div></div>
+          ${mgr ? `<div class="panel"><h3>Instructions</h3><textarea id="tk-notes" rows="4">${esc(t.notes || '')}</textarea><button class="btn small" id="tk-notes-save" style="margin-top:8px">Save instructions</button></div>` : ''}
+          <div class="panel"><h3>Activity</h3><div class="log">${activity.map(activityText).join('<br>') || 'No activity yet.'}</div></div>
+          ${mgr ? '<button class="btn ghost danger" id="tk-del" style="width:100%">Delete task</button>' : ''}
+        </div></div>`;
+      const b = m.body;
+      hydrate(b); bindCommentBox(b);
+      const reload = async () => { await loadWork(); await draw(); };
+      const on = (sel2, fn) => { const x = $(sel2, b); if (x) x.onclick = (e) => busy(e.currentTarget, fn); };
+      $$('[data-ts]', b).forEach((x) => { x.onclick = (e) => busy(e.currentTarget, async () => {
+        const st = x.dataset.ts;
+        if (st === 'review' && !t.result && !(await confirmBox('Submit without adding anything?', 'Nothing has been added under "What was made". You can still submit.', 'Submit'))) return;
+        await db.rpc('task_set_status', { p_task: id, p_status: st, p_note: null });
+        toast({ in_progress: 'Started', review: tt.needs_review ? 'Submitted for review' : 'Done', done: 'Approved', todo: 'Reopened' }[st] || 'Updated', 'success'); await reload();
+      }); });
+      on('#tk-changes', async () => {
+        const mm = modal({ title: 'Request changes', narrow: true, focus: true, body: '<label class="field"><span>What needs changing?</span><textarea id="rc-note" rows="4" data-rich></textarea><div class="ta-preview"></div></label>', foot: '<button class="btn primary" id="rc-go">Send</button>' });
+        imageBox($('#rc-note', mm.root));
+        $('#rc-go', mm.root).onclick = (e2) => busy(e2.currentTarget, async () => { const note = $('#rc-note', mm.root).value.trim(); if (!note) { toast('Say what needs changing.', 'warning'); return; } await db.rpc('task_set_status', { p_task: id, p_status: 'changes', p_note: note }); mm.close(); toast('Changes requested', 'success'); await reload(); });
+      });
+      const ed = $('#tk-edit', b); if (ed) ed.onclick = () => { editing = true; draw().catch(fail); };
+      const cn = $('#tk-cancel', b); if (cn) cn.onclick = () => { editing = false; draw().catch(fail); };
+      const ta = $('#tk-result', b); if (ta) { const box = imageBox(ta); $('#tk-img', b).onclick = box.pick; }
+      on('#tk-save', async () => { await db.rpc('task_save_result', { p_task: id, p_result: $('#tk-result', b).value.trim() || null }); editing = false; toast('Saved', 'success'); await reload(); });
+      on('#tk-comment', async () => { const c = $('#tk-cmt', b).value.trim(); if (!c) { toast('Write a comment first.', 'warning'); return; } await db.rpc('add_task_comment', { p_task: id, p_body: c }); await draw(); });
+      on('#tk-notes-save', async () => { await db.update('tasks', { id }, { notes: $('#tk-notes', b).value.trim() || null }); toast('Saved', 'success'); await reload(); });
+      on('#tk-del', async () => { if (!(await confirmBox('Delete this task?', 'It\'s removed with its comments.', 'Delete', true))) return; await db.remove('tasks', { id }); await loadWork(); m.close(); });
+      const pj = $('#tk-proj', b); if (pj) pj.onclick = () => { m.root.remove(); S.modalOpen = false; openProject(p.id); };
+      const whoSel = $('#tk-who', b); if (whoSel) whoSel.onchange = async () => { try { await db.update('tasks', { id }, { assignee: whoSel.value || null }); toast('Updated', 'success'); await reload(); } catch (e) { fail(e); } };
+      const due = $('#tk-due', b); if (due) due.onchange = async () => { try { await db.update('tasks', { id }, { due_date: due.value || null }); toast('Saved', 'success'); await loadWork(); } catch (e) { fail(e); } };
+    };
+    draw().catch(fail);
+  }
+
   // ------------------------------------------------------------------ scheduler (calendar)
   // Every finished video and Short is its own block, coloured by its type. Without a date it
   // waits in "To schedule"; drag it onto a day, or open it and pick one. The background job
@@ -958,7 +1151,7 @@
     Object.assign(SCHED, { blocks, tray, all, entries });
     const onDay = (d) => blocks.filter((b) => b.date === d);
     const blockHtml = (b, full) => `<div class="sblock ${b.live ? 'live' : ''} ${b.match ? 'match' : ''}" style="--tc:${esc(typeColor(b.type))}" data-blk="${esc(b.key)}" draggable="${edit && b.p && !b.live ? 'true' : 'false'}" title="${esc((b.code ? b.code + ' · ' : '') + b.title)}">
-        <span class="sb-top">${S.channel === 'all' && b.chan ? `<i class="sb-ch" style="background:${esc(chan(b.chan).color)}"></i>` : ''}${b.live ? svg('check') : ''}${b.code ? `<b>${esc(b.code)}</b>` : ''}${b.time ? `<span>${esc(String(b.time).slice(0, 5))}</span>` : ''}${b.match ? '<span class="sb-q" title="Found on YouTube — check it">?</span>' : ''}</span>
+        <span class="sb-top">${S.channel === 'all' && b.chan ? `<i class="sb-ch" style="background:${esc(chan(b.chan).color)}"></i>` : ''}${b.live ? svg('check') : ''}${b.code ? `<b>${esc(b.code)}</b>` : ''}${b.p ? tasksOn(b.p.id).map((tk) => `<i class="sb-task ${tk.status === 'done' ? 'done' : ''}" style="--tc:${esc(taskType(tk.task_type_id).color)}" title="${esc(taskType(tk.task_type_id).name)}: ${esc(TASK_STATUS[tk.status])}"></i>`).join('') : ''}${b.time ? `<span>${esc(String(b.time).slice(0, 5))}</span>` : ''}${b.match ? '<span class="sb-q" title="Found on YouTube — check it">?</span>' : ''}</span>
         ${full ? `<span class="sb-t">${esc(b.title)}</span>` : `<span class="sb-t one">${esc(b.title)}</span>`}</div>`;
     const trayItem = (p) => `<div class="sblock tray" style="--tc:${esc(typeColor(p.format))}" data-tray="${esc(p.id)}" draggable="${edit ? 'true' : 'false'}">
         <span class="sb-top">${S.channel === 'all' ? `<i class="sb-ch" style="background:${esc(chan(p.channel_id).color)}"></i>` : ''}<b>${esc(p.code)}</b><span>${esc(p.format)}</span></span><span class="sb-t">${esc(p.title)}</span></div>`;
@@ -1054,6 +1247,7 @@
     const m = modal({ title: p.code + ' · ' + p.title, narrow: true,
       body: `<div class="chips" style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:12px">${typeChip(p.format)}${chanChip(p.channel_id)}${stageChip(stLabel(p.stage))}${parent ? `<span class="muted small" style="align-self:center">Short from ${esc(parent.code)}</span>` : ''}</div>
         ${match ? `<div class="handover" style="border-color:var(--attention-border)"><div><b>Found on YouTube</b><div class="small">"${esc(match.title)}" went live ${esc(fmtDate(match.published))}${match.reason ? ` <span class="faint">· ${esc(match.reason)}</span>` : ''}</div><a class="small" href="${esc(match.url)}" target="_blank" rel="noopener">▶ Open it</a></div>${edit ? '<button class="btn primary" id="b-yes">Yes, that\'s it</button><button class="btn" id="b-no">Not this one</button>' : ''}</div>` : ''}
+        ${tasksOn(p.id).length ? `<div class="list" style="margin-bottom:12px">${tasksOn(p.id).map((tk) => `<button class="item" data-btask="${esc(tk.id)}" style="text-align:left;color:inherit;font:inherit"><div class="main"><div class="title">${ttChip(tk)} ${tk.assignee ? esc(name(tk.assignee)) : 'No one yet'}</div></div>${tStatusChip(tk.status)}</button>`).join('')}</div>` : ''}
         ${live ? `<div class="notice" style="border-color:#2f6b4d">${svg('check')} Live${p.uploaded_on ? ' since ' + esc(fmtDate(p.uploaded_on)) : ''}${p.youtube_url ? ` · <a href="${esc(p.youtube_url)}" target="_blank" rel="noopener">Watch on YouTube</a>` : ''}</div>` : ''}
         ${edit && !live ? `<div class="row2"><label class="field"><span>Goes live on</span><input type="date" id="b-date" value="${esc(p.scheduled_for || '')}"></label><label class="field"><span>Time (optional)</span><input type="time" id="b-time" value="${esc(p.scheduled_time ? String(p.scheduled_time).slice(0, 5) : '')}"></label></div>`
           : !live ? `<p class="muted">${p.scheduled_for ? 'Scheduled for ' + esc(fmtDate(p.scheduled_for)) : 'Not scheduled yet.'}</p>` : ''}
@@ -1061,6 +1255,7 @@
       foot: `<button class="btn" id="b-open">Open project</button><span class="grow"></span>${edit && live ? '<button class="btn" id="b-unlive">Mark not uploaded</button>' : ''}${edit && !live && p.scheduled_for ? '<button class="btn" id="b-unsched">Unschedule</button>' : ''}${edit && !live ? '<button class="btn primary" id="b-save">Save date</button>' : ''}` });
     const on = (id, fn) => { const el = $(id, m.root); if (el) el.onclick = (e) => busy(e.currentTarget, async () => { await fn(); await loadWork(); }); };
     $('#b-open', m.root).onclick = () => { m.root.remove(); S.modalOpen = false; openProject(p.id); };
+    $$('[data-btask]', m.root).forEach((x) => { x.onclick = () => { m.root.remove(); S.modalOpen = false; openTask(x.dataset.btask); }; });
     on('#b-save', async () => { const d = $('#b-date', m.root).value; if (!d) { toast('Pick a date first.', 'warning'); return; } await db.rpc('schedule_project', { p_project: p.id, p_date: d, p_time: $('#b-time', m.root).value || null }); toast('Scheduled for ' + fmtDate(d), 'success'); m.close(); });
     on('#b-unsched', async () => { await db.rpc('schedule_project', { p_project: p.id, p_date: null, p_time: null }); toast('Moved back to To schedule', 'success'); m.close(); });
     on('#b-mark', async () => { await db.rpc('mark_uploaded', { p_project: p.id, p_live: $('#b-live', m.root).value || today(), p_url: $('#b-url', m.root).value.trim() || null }); toast('Marked as live', 'success'); m.close(); });
@@ -1093,13 +1288,19 @@
   // Finalising a month records the payment, links its videos, and makes a PDF that's kept
   // with the payment (and copied to the payment PDFs Drive folder by the background job).
   async function viewPayments(main) {
+    const paidTypes = (S.taskTypes || []).filter((t) => Number(t.pay_rate) > 0 || Number(t.pay_rate_short) > 0);
+    if (S.payView !== 'editing' && !paidTypes.some((t) => t.id === S.payView)) S.payView = 'editing';
+    const paySeg = paidTypes.length ? `<div class="seg" style="margin-bottom:14px">${[['editing', 'Editing']].concat(paidTypes.map((t) => [t.id, t.name])).map(([k, l]) => `<button class="${S.payView === k ? 'active' : ''}" data-pv="${k}">${esc(l)}</button>`).join('')}</div>` : '';
+    const bindSeg = () => $$('[data-pv]', main).forEach((b) => { b.onclick = () => { S.payView = b.dataset.pv; render(); }; });
+    if (S.payView !== 'editing') return viewTaskPayments(main, taskType(S.payView), paySeg, bindSeg);
     const edit = can('payments_edit');
     main.innerHTML = topbar(viewTitle('payments', 'Payments'), edit ? `<button class="btn" id="pay-set">${svg('settings')}<span>Rates and PDFs</span></button><button class="btn" id="pay-add">${svg('plus')}<span>Add old payment</span></button>` : '')
-      + '<div id="pay"><div class="loading"><div class="spinner"></div></div></div>';
+      + paySeg + '<div id="pay"><div class="loading"><div class="spinner"></div></div></div>';
+    bindSeg();
     const add = $('#pay-add', main); if (add) add.onclick = () => editPayment(null);
     const ps = $('#pay-set', main); if (ps) ps.onclick = paymentSettings;
     const [rows, projs] = await Promise.all([
-      db.list('payments', { eq: { workspace_id: S.ws.id }, order: [['sort', false]] }),
+      db.list('payments', { eq: { workspace_id: S.ws.id }, order: [['sort', false]] }).then((r) => r.filter((x) => !x.task_type_id)),
       db.list('projects', { eq: { workspace_id: S.ws.id } }),
     ]);
     const box = $('#pay', main); if (!box) return;
@@ -1154,6 +1355,65 @@
     $$('[data-pm]', box).forEach((sl) => { sl.onchange = async () => { try { await db.update('projects', { id: sl.dataset.pm }, { pay_month: sl.value || null }); toast(sl.value ? 'Moved to ' + monthName(sl.value) : 'Back to the month it completes', 'success'); render(); } catch (e) { fail(e); } }; });
   }
 
+  // Payments for a paid task type (e.g. thumbnails): by month, then by person.
+  async function viewTaskPayments(main, tt, paySeg, bindSeg) {
+    const edit = can('payments_edit');
+    main.innerHTML = topbar(viewTitle('payments', 'Payments')) + paySeg + '<div id="pay"><div class="loading"><div class="spinner"></div></div></div>';
+    bindSeg();
+    const [rows, tasks, projs] = await Promise.all([
+      db.list('payments', { eq: { workspace_id: S.ws.id, task_type_id: tt.id }, order: [['sort', false]] }),
+      db.list('tasks', { eq: { workspace_id: S.ws.id, task_type_id: tt.id } }),
+      db.list('projects', { eq: { workspace_id: S.ws.id } }),
+    ]);
+    const box = $('#pay', main); if (!box) return;
+    const pj = (t) => projs.find((p) => p.id === t.project_id) || null;
+    const rate = (t) => { const p = pj(t); return Number(p && p.format === 'Short' && tt.pay_rate_short != null ? tt.pay_rate_short : tt.pay_rate) || 0; };
+    const due = (t) => t.amount != null ? Number(t.amount) : rate(t);
+    const unpaid = tasks.filter((t) => t.status === 'done' && !t.payment_id && (t.date_completed || t.pay_month));
+    const payM = (t) => t.pay_month || String(t.date_completed).slice(0, 7);
+    const cur = today().slice(0, 7);
+    const months = Array.from(new Set(unpaid.map(payM).concat([cur]))).sort().reverse();
+    const open = tasks.filter((t) => t.status !== 'done').length;
+    const monthOpts = (t) => { const base = String(t.date_completed || today()).slice(0, 7); return [['', 'Month it was done (' + monthName(base) + ')']].concat([-2, -1, 0, 1, 2].map((i) => shiftMonth(base, i)).map((mo) => [mo, monthName(mo)])); };
+    const section = (m) => {
+      const list = unpaid.filter((t) => payM(t) === m);
+      const people = Array.from(new Set(list.map((t) => t.assignee || '')));
+      return `<div class="panel paymonth ${m < cur && list.length ? 'older' : ''}"><div class="pm-head"><div class="grow"><div class="pm-k">${m < cur ? 'Waiting to be finalised' : 'This month'}</div><h3>${esc(monthName(m))}</h3></div><div class="pm-sum"><div class="pm-k">${list.length} ${esc(tt.name.toLowerCase())}${list.length === 1 ? '' : 's'}</div><b>${money(list.reduce((a, t) => a + due(t), 0))}</b></div></div>
+        ${people.map((u) => { const mine = list.filter((t) => (t.assignee || '') === u); return `<div class="pm-person"><div class="pm-ph">${u ? who(u) : '<span class="faint">No one assigned</span>'}<span class="grow"></span><b>${money(mine.reduce((a, t) => a + due(t), 0))}</b>${edit && u ? `<button class="btn small primary" data-tfin="${m}|${u}">${svg('check')}<span>Finalise</span></button>` : ''}</div>
+          <div class="scroll-x"><table class="table"><thead><tr><th>Video</th><th>Done</th><th class="num">Due</th></tr></thead><tbody>${mine.map((t) => { const p = pj(t); return `<tr><td>${p ? `<span class="pid">${esc(p.code)}</span> ${esc(p.title)}` : esc(t.title)}${edit ? `<div class="faint small"><select class="mini" data-tpm="${t.id}" aria-label="Pay in month">${sel(monthOpts(t), t.pay_month || '')}</select></div>` : ''}</td><td>${esc(fmtDate(t.date_completed))}</td>
+            <td class="num">${edit ? `<input type="number" step="0.01" min="0" class="due-in" data-tdue="${t.id}" value="${t.amount != null ? esc(t.amount) : ''}" placeholder="${rate(t).toFixed(2)}" aria-label="Amount">` : money(due(t))}</td></tr>`; }).join('')}</tbody></table></div></div>`; }).join('') || `<div class="faint small" style="padding:14px 16px">Nothing done in ${esc(monthName(m))} yet.</div>`}</div>`;
+    };
+    box.innerHTML = `<div class="stats"><div class="stat"><div class="k">To pay</div><div class="v">${money(unpaid.reduce((a, t) => a + due(t), 0))}</div></div><div class="stat"><div class="k">Paid in total</div><div class="v">${money(rows.reduce((a, r) => a + Number(r.gbp_amount || 0), 0))}</div></div><div class="stat"><div class="k">Open ${esc(tt.name.toLowerCase())} tasks</div><div class="v">${open}</div></div><div class="stat"><div class="k">Rate</div><div class="v" style="font-size:18px">${money(tt.pay_rate)}${tt.pay_rate_short != null ? ` <span class="faint small">/ ${money(tt.pay_rate_short)} Short</span>` : ''}</div></div></div>
+      ${months.map(section).join('')}
+      <div class="section-label">${esc(tt.name)} payment history</div>
+      <div class="panel scroll-x" style="padding:0"><table class="table"><thead><tr><th>Period</th><th>Paid to</th><th class="num">Tasks</th><th class="num">Amount</th><th>Paid on</th><th>Reference</th><th>PDF</th></tr></thead><tbody>
+      ${rows.map((r) => `<tr data-pay="${r.id}" style="${edit ? 'cursor:pointer' : ''}"><td><b>${esc(r.period)}</b></td><td>${r.payee ? esc(name(r.payee)) : '—'}</td><td class="num">${esc(r.project_count ?? '')}</td><td class="num">${money(r.gbp_amount)}</td><td>${esc(fmtDate(r.paid_on))}</td><td class="small">${esc(r.reference || '')}</td>
+        <td>${r.pdf_path || r.details ? `<button class="btn small" data-pdf="${r.id}">${svg('pdf')}<span>PDF</span></button>` : ''}${r.drive_url ? ` <a class="small" href="${esc(r.drive_url)}" target="_blank" rel="noopener" data-stop>Drive</a>` : ''}</td></tr>`).join('') || '<tr><td colspan="7" class="faint">No payments yet.</td></tr>'}</tbody></table></div>`;
+    if (edit) $$('[data-pay]', box).forEach((tr) => { tr.onclick = (e) => { if (e.target.closest('[data-pdf],[data-stop]')) return; editPayment(rows.find((r) => r.id === tr.dataset.pay)); }; });
+    $$('[data-pdf]', box).forEach((b) => { b.onclick = (e) => busy(e.currentTarget, () => openPaymentPdf(Object.assign({ task_type: tt.name }, rows.find((r) => r.id === b.dataset.pdf)))); });
+    $$('[data-tdue]', box).forEach((inp) => { inp.onchange = async () => { try { await db.update('tasks', { id: inp.dataset.tdue }, { amount: inp.value === '' ? null : Number(inp.value) }); toast('Amount saved', 'success'); render(); } catch (e) { fail(e); } }; });
+    $$('[data-tpm]', box).forEach((sl) => { sl.onchange = async () => { try { await db.update('tasks', { id: sl.dataset.tpm }, { pay_month: sl.value || null }); toast('Moved', 'success'); render(); } catch (e) { fail(e); } }; });
+    $$('[data-tfin]', box).forEach((b) => { b.onclick = () => {
+      const [m, u] = b.dataset.tfin.split('|');
+      const list = unpaid.filter((t) => payM(t) === m && t.assignee === u);
+      const sum = list.reduce((a, t) => a + due(t), 0);
+      const mm = modal({ title: `Pay ${name(u)} · ${monthName(m)}`, narrow: true, focus: true,
+        body: `<div class="pm-confirm"><div><span class="muted">${esc(tt.name)}s</span><b>${list.length}</b></div><div><span class="muted">Total</span><b>${money(sum)}</b></div></div>
+          <label class="field"><span>Payment reference *</span><input type="text" id="tf-ref"></label><label class="field"><span>Notes</span><textarea id="tf-notes" rows="2"></textarea></label>`,
+        foot: '<button class="btn" data-c>Cancel</button><button class="btn primary" id="tf-go">Finalise and save PDF</button>' });
+      $('[data-c]', mm.root).onclick = mm.close;
+      $('#tf-go', mm.root).onclick = (e) => busy(e.currentTarget, async () => {
+        const ref = $('#tf-ref', mm.root).value.trim(); if (!ref) { toast('Add the payment reference.', 'warning'); return; }
+        const pay = await db.rpc('finalise_task_payment', { p_ws: S.ws.id, p_type: tt.id, p_month: m, p_payee: u, p_reference: ref, p_notes: $('#tf-notes', mm.root).value.trim() || null });
+        try {
+          const blob = await paymentPdf(pay); downloadBlob(blob, pdfName(pay));
+          const path = await uploadFile(blob, 'payments', pay.id + '.pdf'); await db.update('payments', { id: pay.id }, { pdf_path: path });
+        } catch (er) { console.warn(er); toast('Payment saved, but the PDF couldn\'t be stored: ' + friendly(er), 'error'); }
+        mm.close(); toast(`${name(u)} paid ${money(pay.gbp_amount)} for ${monthName(m)}`, 'success');
+      });
+    }; });
+  }
+
   function finalisePayment(month, list, due) {
     const sum = list.reduce((t, p) => t + due(p), 0);
     const notReady = list.filter((p) => !p.ready_in_acc).length;
@@ -1183,7 +1443,7 @@
       if (saved) toast(`${pay.period} finalised · ${money(pay.gbp_amount)}`, 'success');
     });
   }
-  const pdfName = (pay) => `GlitchGrid_${pay.period}_Payment_${pay.paid_on || today()}.pdf`;
+  const pdfName = (pay) => `GlitchGrid_${pay.task_type_id ? String(pay.task_type || taskType(pay.task_type_id).name).replace(/[^A-Za-z0-9]+/g, '_') + '_' : ''}${pay.period}_Payment_${String(pay.paid_on || today()).slice(0, 10)}.pdf`;
   function downloadBlob(blob, filename) {
     const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = filename;
     document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 4000);
@@ -1212,7 +1472,8 @@
     doc.setTextColor(255, 255, 255); doc.setFont('helvetica', 'bold'); doc.setFontSize(20);
     doc.text(clean(S.ws.name || 'GlitchGrid Studios'), 36, 44);
     doc.setFont('helvetica', 'normal'); doc.setFontSize(11); doc.setTextColor(201, 194, 255);
-    doc.text(`Editor payment · ${clean(pay.period)}${pay.month ? ' (' + monthName(pay.month) + ')' : ''}`, 36, 66);
+    const kind = pay.task_type_id ? (pay.task_type || taskType(pay.task_type_id).name) + ' payment' : 'Editor payment';
+    doc.text(`${clean(kind)}${pay.payee ? ' · ' + clean(name(pay.payee)) : ''} · ${clean(pay.period)}${pay.month ? ' (' + monthName(pay.month) + ')' : ''}`, 36, 66);
     doc.setFont('helvetica', 'bold'); doc.setFontSize(22); doc.setTextColor(255, 255, 255);
     doc.text(gbp(pay.gbp_amount != null ? pay.gbp_amount : pay.invoice_total), W - 36, 52, { align: 'right' });
     doc.setFontSize(9); doc.setFont('helvetica', 'normal'); doc.setTextColor(201, 194, 255);
@@ -1225,8 +1486,16 @@
       doc.setFontSize(11); doc.setTextColor(30, 30, 38); doc.setFont('helvetica', 'bold'); doc.text(doc.splitTextToSize(v, (W - 72) / 4 - 8), x, 140); doc.setFont('helvetica', 'normal');
     });
     const items = Array.isArray(pay.details) ? pay.details : [];
+    if (pay.task_type_id) {
+      const body2 = items.map((p) => [clean(p.code || ''), clean(p.title), p.completed ? dmy(String(p.completed).slice(0, 10)) : '', gbp(p.due)]);
+      doc.autoTable({ startY: 166, margin: { left: 36, right: 36 }, head: [['Code', 'Video', 'Done', 'Due']], body: body2.length ? body2 : [['', 'Nothing recorded.', '', '']],
+        foot: [['', 'Total', '', gbp(pay.gbp_amount)]],
+        styles: { font: 'helvetica', fontSize: 9, cellPadding: 6, textColor: [30, 30, 38], lineColor: [222, 220, 230], lineWidth: 0.5 },
+        headStyles: { fillColor: [47, 41, 64], textColor: 255, fontStyle: 'bold' }, footStyles: { fillColor: [236, 233, 248], textColor: [30, 30, 38], fontStyle: 'bold' },
+        alternateRowStyles: { fillColor: [246, 245, 250] }, columnStyles: { 0: { cellWidth: 60 }, 2: { cellWidth: 80 }, 3: { halign: 'right', cellWidth: 70 } } });
+    }
     const body = items.map((p) => [clean(p.code), clean(p.title), String(p.extra ?? ''), String(p.content ?? ''), gbp(p.due), clean(stLabel(p.stage || '')), p.ready ? 'Yes' : '']);
-    doc.autoTable({
+    if (!pay.task_type_id) doc.autoTable({
       startY: 166, margin: { left: 36, right: 36 },
       head: [['Code', 'Video', 'Extra Shorts', 'Total content', 'Due', 'Progress', 'Ready']],
       body: body.length ? body : [['', 'The videos in this payment weren\'t recorded.', '', '', '', '', '']],
@@ -1244,7 +1513,7 @@
     }
     const H = doc.internal.pageSize.getHeight();
     doc.setFontSize(8); doc.setTextColor(140, 140, 150);
-    doc.text(`Rates: ${gbp(payRates().video_plus_short)} per video (includes its first Short) · ${gbp(payRates().extra_short)} per extra Short · ${gbp(payRates().short_only)} per Short on its own`, 36, H - 34);
+    if (!pay.task_type_id) doc.text(`Rates: ${gbp(payRates().video_plus_short)} per video (includes its first Short) · ${gbp(payRates().extra_short)} per extra Short · ${gbp(payRates().short_only)} per Short on its own`, 36, H - 34);
     doc.text(`Made with GlitchGrid on ${new Date().toLocaleDateString('en-GB')}`, 36, H - 22);
     return doc.output('blob');
   }
@@ -1534,7 +1803,7 @@
 
   // ------------------------------------------------------------------ settings
   async function viewSettings(main) {
-    const tabs = [['workspace', 'Workspace and channels'], ['people', 'People and roles'], ['layout', 'Layout']].concat(S.access.app_owner ? [['workspaces', 'Workspaces']] : []);
+    const tabs = [['workspace', 'Workspace and channels'], ['people', 'People'], ['roles', 'Roles and automations'], ['layout', 'Layout']].concat(S.access.app_owner ? [['workspaces', 'Workspaces']] : []);
     if (!tabs.some(([k]) => k === S.settingsTab)) S.settingsTab = 'workspace';
     main.innerHTML = topbar('Settings') + `<div class="seg" style="margin-bottom:16px;flex-wrap:wrap">${tabs.map(([k, l]) => `<button class="${S.settingsTab === k ? 'active' : ''}" data-st="${k}">${esc(l)}</button>`).join('')}</div><div id="set"></div>`;
     $$('[data-st]', main).forEach((b) => { b.onclick = () => { S.settingsTab = b.dataset.st; render(); }; });
@@ -1542,7 +1811,148 @@
     if (S.settingsTab === 'workspace') return settingsWorkspace(box);
     if (S.settingsTab === 'people') return settingsPeople(box);
     if (S.settingsTab === 'layout') return settingsLayout(box);
+    if (S.settingsTab === 'roles') return settingsRoles(box);
     return settingsWorkspaces(box);
+  }
+
+  // ------------------------------------------------------------------ settings: job roles, task types, automations
+  const TRIGGERS = [['stage', 'A video moves to a stage'], ['edit_approved', 'An edit is approved'], ['uploaded', 'A video goes live'],
+    ['created', 'A video is added to the pipeline'], ['task_review', 'A task is submitted for review'], ['task_done', 'A task is done']];
+  const ACTIONS = [['create_task', 'Create a task'], ['notify', 'Send a Discord alert'], ['move_stage', 'Move the video to a stage']];
+  const stageOpts = () => [['@done', 'Completed (ready to schedule)']].concat(STAGES.filter((s) => !stageOff(s)).map((s) => [s, stLabel(s)]));
+  function describeAutomation(a) {
+    const tg = a.trigger || {};
+    let when = (TRIGGERS.find((x) => x[0] === tg.type) || [0, tg.type])[1];
+    if (tg.type === 'stage') when = `A video reaches ${tg.stage === '@done' ? 'Completed' : stLabel(tg.stage || '')}`;
+    if (['task_review', 'task_done'].includes(tg.type) && tg.task_type_id) when = when.replace('A task', 'A ' + taskType(tg.task_type_id).name + ' task');
+    const only = [tg.format && tg.format !== 'any' ? tg.format + ' videos' : '', tg.channel_id ? chan(tg.channel_id).name : ''].filter(Boolean).join(', ');
+    const then = (a.actions || []).map((x) => x.type === 'create_task' ? `create a ${taskType(x.task_type_id).name} task${x.assignee ? ' for ' + name(x.assignee) : (taskType(x.task_type_id).role_id ? ' for the ' + ((roleById(taskType(x.task_type_id).role_id) || {}).name || 'role') : '')}${x.due_days ? ', due in ' + x.due_days + ' day' + (x.due_days == 1 ? '' : 's') : ''}`
+      : x.type === 'notify' ? 'send a Discord alert' : x.type === 'move_stage' ? 'move it to ' + (x.stage === '@done' ? 'Completed' : stLabel(x.stage)) : x.type).join(', then ');
+    return `<b>When</b> ${esc(when)}${only ? ` <span class="faint">(${esc(only)})</span>` : ''} <b>→</b> ${esc(then || 'nothing yet')}`;
+  }
+  async function settingsRoles(box) {
+    const autos = await db.list('automations', { eq: { workspace_id: S.ws.id }, order: [['sort', true], ['created_at', true]] }).catch(() => []);
+    const roles = S.roles || [], types = S.taskTypes || [];
+    box.innerHTML = `<div class="notice">Set up who does what in ${esc(S.ws.name)}. <b>Job roles</b> are what people do (like Thumbnail editor). <b>Task types</b> are the jobs a role does on a video. <b>Automations</b> make and hand out tasks for you.</div>
+      <div class="panel"><div class="ph"><h3>Job roles</h3><button class="btn small" id="ro-add">${svg('plus')}<span>Add role</span></button></div>
+        <div class="list">${roles.map((r) => `<div class="item" style="cursor:default"><span class="dot-sw" style="background:${esc(r.color)}"></span><div class="main"><div class="title">${esc(r.name)}</div><div class="sub">${roleMembers(r.id).map((u) => esc(name(u))).join(', ') || 'No one yet'}${r.description ? ' · ' + esc(r.description) : ''}</div></div><button class="btn small" data-ro="${r.id}">Edit</button></div>`).join('') || '<div class="faint small">No job roles yet.</div>'}</div></div>
+      <div class="panel"><div class="ph"><h3>Task types</h3><button class="btn small" id="tt-add">${svg('plus')}<span>Add task type</span></button></div>
+        <div class="list">${types.map((t) => `<div class="item" style="cursor:default"><span class="dot-sw" style="background:${esc(t.color)}"></span><div class="main"><div class="title">${esc(t.name)}</div><div class="sub">Done by ${t.role_id && roleById(t.role_id) ? esc(roleById(t.role_id).name) : 'anyone'} · ${t.needs_review ? 'reviewed before it\'s done' : 'no review'} · ${Number(t.pay_rate) ? money(t.pay_rate) + ' each' + (t.pay_rate_short != null ? ' (' + money(t.pay_rate_short) + ' on a Short)' : '') : 'not paid'}</div></div><button class="btn small" data-tt="${t.id}">Edit</button></div>`).join('') || '<div class="faint small">No task types yet.</div>'}</div></div>
+      <div class="panel"><div class="ph"><h3>${svg('bolt')} Automations</h3><button class="btn small" id="au-add" ${types.length ? '' : 'disabled title="Add a task type first"'}>${svg('plus')}<span>Add automation</span></button></div>
+        <div class="list">${autos.map((a) => `<div class="item auto-row ${a.enabled ? '' : 'off'}" style="cursor:default"><label class="switch" title="${a.enabled ? 'On' : 'Off'}"><input type="checkbox" data-au-on="${a.id}" ${a.enabled ? 'checked' : ''}><span></span></label><div class="main"><div class="title">${esc(a.name)}</div><div class="sub">${describeAutomation(a)}</div></div><button class="btn small" data-au="${a.id}">Edit</button></div>`).join('') || '<div class="faint small">No automations yet.</div>'}</div></div>`;
+    $('#ro-add', box).onclick = () => editRole(null);
+    $$('[data-ro]', box).forEach((b) => { b.onclick = () => editRole(roles.find((r) => r.id === b.dataset.ro)); });
+    $('#tt-add', box).onclick = () => editTaskType(null);
+    $$('[data-tt]', box).forEach((b) => { b.onclick = () => editTaskType(types.find((t) => t.id === b.dataset.tt)); });
+    $('#au-add', box).onclick = () => editAutomation(null);
+    $$('[data-au]', box).forEach((b) => { b.onclick = () => editAutomation(autos.find((a) => a.id === b.dataset.au)); });
+    $$('[data-au-on]', box).forEach((c) => { c.onchange = async () => { try { await db.update('automations', { id: c.dataset.auOn }, { enabled: c.checked }); toast(c.checked ? 'Automation on' : 'Automation off', 'success'); render(); } catch (e) { fail(e); } }; });
+  }
+  const colorInput = (id, v) => `<input type="color" id="${id}" value="${esc(v)}" style="height:42px;width:100%;padding:4px;background:var(--surface-2);border:1px solid var(--border-strong);border-radius:10px">`;
+  function editRole(r) {
+    r = r || { name: '', color: '#f0b25e', description: '' };
+    const people = Array.from(new Set((S.access.role === 'owner' ? [uid()] : []).concat(S.members.map((m) => m.user_id))));
+    const inRole = r.id ? roleMembers(r.id) : [];
+    const m = modal({ title: r.id ? 'Edit ' + r.name : 'Add a job role', narrow: true, focus: true,
+      body: `<div class="row2"><label class="field"><span>Name</span><input type="text" id="ro-name" value="${esc(r.name)}" placeholder="Thumbnail editor"></label><label class="field"><span>Colour</span>${colorInput('ro-color', r.color)}</label></div>
+        <label class="field"><span>What they do</span><input type="text" id="ro-desc" value="${esc(r.description || '')}" placeholder="Optional"></label>
+        <div class="field"><span style="display:block;font-size:12px;font-weight:700;color:var(--muted);margin-bottom:6px">People in this role</span>${people.map((u) => `<label class="check" style="display:flex;margin-bottom:8px"><input type="checkbox" data-rp="${u}" ${inRole.includes(u) ? 'checked' : ''}> ${esc(name(u))}${u === uid() ? ' (you)' : ''}</label>`).join('') || '<div class="faint small">Invite people on the People tab first.</div>'}</div>
+        <div class="faint small">Someone hired only for this should have the Contributor access level: they then only see their own tasks.</div>`,
+      foot: `${r.id ? '<button class="btn danger" id="ro-del">Delete</button><span class="grow"></span>' : ''}<button class="btn primary" id="ro-save">Save</button>` });
+    $('#ro-save', m.root).onclick = (e) => busy(e.currentTarget, async () => {
+      const row = { name: $('#ro-name', m.root).value.trim(), color: $('#ro-color', m.root).value, description: $('#ro-desc', m.root).value.trim() || null };
+      if (!row.name) { toast('Give the role a name.', 'warning'); return; }
+      let id = r.id;
+      if (id) await db.update('roles', { id }, row); else id = (await db.insert('roles', Object.assign({ workspace_id: S.ws.id, sort: (S.roles || []).length }, row))).id;
+      const want = $$('[data-rp]', m.root).filter((c) => c.checked).map((c) => c.dataset.rp);
+      for (const u of want.filter((u) => !inRole.includes(u))) await db.insert('member_roles', { role_id: id, user_id: u, workspace_id: S.ws.id });
+      for (const u of inRole.filter((u) => !want.includes(u))) await db.remove('member_roles', { role_id: id, user_id: u });
+      await loadAll(); renderNav(); toast('Saved', 'success'); m.close();
+    });
+    const del = $('#ro-del', m.root); if (del) del.onclick = async () => {
+      if (!(await confirmBox('Delete ' + r.name + '?', 'People lose this role. Task types it was set on will be done by anyone. Existing tasks stay.', 'Delete', true))) return;
+      try { await db.remove('roles', { id: r.id }); await loadAll(); renderNav(); m.close(); } catch (e) { fail(e); }
+    };
+  }
+  function editTaskType(t) {
+    t = t || { name: '', color: '#f0b25e', role_id: (S.roles || [])[0] ? S.roles[0].id : null, needs_review: true, pay_rate: 0, pay_rate_short: null, instructions: '' };
+    const m = modal({ title: t.id ? 'Edit ' + t.name : 'Add a task type', narrow: true, focus: true,
+      body: `<div class="row2"><label class="field"><span>Name</span><input type="text" id="tt-name" value="${esc(t.name)}" placeholder="Thumbnail"></label><label class="field"><span>Colour</span>${colorInput('tt-color', t.color)}</label></div>
+        <label class="field"><span>Done by</span><select id="tt-role">${sel([['', 'Anyone (pick each time)']].concat((S.roles || []).map((r) => [r.id, r.name])), t.role_id || '')}</select></label>
+        <label class="check" style="display:flex;margin:-4px 0 14px"><input type="checkbox" id="tt-review" ${t.needs_review ? 'checked' : ''}> Needs approval before it's done (like QC for edits)</label>
+        <div class="row2"><label class="field"><span>Pay per task (£)</span><input type="number" step="0.01" min="0" id="tt-pay" value="${esc(t.pay_rate ?? 0)}"></label><label class="field"><span>On a Short (£, optional)</span><input type="number" step="0.01" min="0" id="tt-pays" value="${esc(t.pay_rate_short ?? '')}" placeholder="Same"></label></div>
+        <label class="field"><span>Default instructions</span><textarea id="tt-ins" rows="3" placeholder="Shown on every new task of this type">${esc(t.instructions || '')}</textarea></label>
+        <div class="faint small">Leave pay at 0 if it isn't paid (for example while you do it yourself). Paid task types get their own view in Payments.</div>`,
+      foot: `${t.id ? '<button class="btn danger" id="tt-del">Delete</button><span class="grow"></span>' : ''}<button class="btn primary" id="tt-save">Save</button>` });
+    $('#tt-save', m.root).onclick = (e) => busy(e.currentTarget, async () => {
+      const ps = $('#tt-pays', m.root).value;
+      const row = { name: $('#tt-name', m.root).value.trim(), color: $('#tt-color', m.root).value, role_id: $('#tt-role', m.root).value || null, needs_review: $('#tt-review', m.root).checked,
+        pay_rate: Number($('#tt-pay', m.root).value || 0), pay_rate_short: ps === '' ? null : Number(ps), instructions: $('#tt-ins', m.root).value.trim() || null };
+      if (!row.name) { toast('Give the task type a name.', 'warning'); return; }
+      if (t.id) await db.update('task_types', { id: t.id }, row); else await db.insert('task_types', Object.assign({ workspace_id: S.ws.id, sort: (S.taskTypes || []).length }, row));
+      await loadAll(); renderNav(); toast('Saved', 'success'); m.close();
+    });
+    const del = $('#tt-del', m.root); if (del) del.onclick = async () => {
+      if (!(await confirmBox('Delete ' + t.name + '?', 'Existing tasks of this type stay, without a type. Automations that make it will stop making it.', 'Delete', true))) return;
+      try { await db.remove('task_types', { id: t.id }); await loadAll(); renderNav(); m.close(); } catch (e) { fail(e); }
+    };
+  }
+  function editAutomation(a) {
+    const types = S.taskTypes || [];
+    a = a ? JSON.parse(JSON.stringify(a)) : { name: '', enabled: true, trigger: { type: 'stage', stage: '@done', format: 'any' }, actions: [{ type: 'create_task', task_type_id: types[0] && types[0].id, due_days: 2 }] };
+    const people = Array.from(new Set((S.access.role === 'owner' ? [uid()] : []).concat(S.members.map((x) => x.user_id), (S.memberRoles || []).map((x) => x.user_id))));
+    const m = modal({ title: a.id ? 'Edit automation' : 'New automation', wide: true, body: '',
+      foot: `${a.id ? '<button class="btn danger" id="au-del">Delete</button><span class="grow"></span>' : ''}<button class="btn" data-c>Cancel</button><button class="btn primary" id="au-save">Save</button>` });
+    const draw = () => {
+      const tg = a.trigger;
+      m.body.innerHTML = `<label class="field"><span>Name</span><input type="text" id="au-name" value="${esc(a.name)}" placeholder="e.g. Thumbnail when a video is completed"></label>
+        <div class="auto-box"><div class="auto-h">${svg('bolt')} When</div>
+          <div class="row2"><label class="field"><span>This happens</span><select id="au-trig">${sel(TRIGGERS, tg.type)}</select></label>
+          ${tg.type === 'stage' ? `<label class="field"><span>Stage</span><select id="au-stage">${sel(stageOpts(), tg.stage || '@done')}</select></label>` : ['task_review', 'task_done'].includes(tg.type) ? `<label class="field"><span>Task type</span><select id="au-ttype">${sel([['', 'Any task']].concat(types.map((x) => [x.id, x.name])), tg.task_type_id || '')}</select></label>` : '<div></div>'}</div>
+          <div class="row2"><label class="field"><span>Only for</span><select id="au-format">${sel([['any', 'Videos and Shorts'], ['Long', 'Long videos only'], ['Short', 'Shorts only']], tg.format || 'any')}</select></label>
+          <label class="field"><span>Channel</span><select id="au-chan">${sel([['', 'Any channel']].concat(S.channels.map((c) => [c.id, c.name])), tg.channel_id || '')}</select></label></div></div>
+        <div class="auto-box"><div class="auto-h">Then</div>
+          ${a.actions.map((x, i) => `<div class="auto-act"><div class="row2"><label class="field"><span>Do this</span><select data-at="${i}">${sel(ACTIONS, x.type)}</select></label>
+            ${x.type === 'create_task' ? `<label class="field"><span>Task type</span><select data-att="${i}">${sel(types.map((y) => [y.id, y.name]), x.task_type_id || '')}</select></label>` : x.type === 'move_stage' ? `<label class="field"><span>Stage</span><select data-ast="${i}">${sel(STAGES.map((y) => [y, stLabel(y)]), x.stage || 'Ready to Upload')}</select></label>` : '<div></div>'}</div>
+            ${x.type === 'create_task' ? `<div class="row2"><label class="field"><span>Give it to</span><select data-aw="${i}">${sel([['', taskType(x.task_type_id).role_id ? 'Someone in the ' + ((roleById(taskType(x.task_type_id).role_id) || {}).name || 'role') + ' role' : 'No one (pick later)']].concat(people.map((u) => [u, name(u)])), x.assignee || '')}</select></label>
+              <label class="field"><span>Due</span><select data-ad="${i}">${sel([['', 'No due date'], ['0', 'The same day'], ['1', 'Next day'], ['2', 'In 2 days'], ['3', 'In 3 days'], ['5', 'In 5 days'], ['7', 'In a week']], x.due_days == null ? '' : String(x.due_days))}</select></label></div>
+              <div class="faint small" style="margin:-6px 0 8px">Only one task of this type is made per video. With a role, it goes to whoever in that role has the fewest open tasks.</div>` : ''}
+            ${x.type === 'notify' ? `<label class="field"><span>Message</span><input type="text" data-am="${i}" value="${esc(x.message || '')}" placeholder="e.g. Time to make the thumbnail"></label><div class="faint small" style="margin:-6px 0 8px">Posted to your Discord alerts channel with the video's code and title.</div>` : ''}
+            ${a.actions.length > 1 ? `<button class="btn small ghost danger" data-ax="${i}">Remove this step</button>` : ''}</div>`).join('')}
+          <button class="btn small" id="au-more">${svg('plus')}<span>Add another step</span></button></div>
+        <div class="faint small">Preview: ${describeAutomation(a)}</div>`;
+      const grab = () => {
+        a.name = $('#au-name', m.body).value;
+        a.trigger = { type: $('#au-trig', m.body).value, format: $('#au-format', m.body).value, channel_id: $('#au-chan', m.body).value || null };
+        const st = $('#au-stage', m.body); if (st && a.trigger.type === 'stage') a.trigger.stage = st.value;
+        const tt = $('#au-ttype', m.body); if (tt) a.trigger.task_type_id = tt.value || null;
+        a.actions = a.actions.map((x, i) => {
+          const y = { type: $(`[data-at="${i}"]`, m.body).value };
+          if (y.type === 'create_task') { const t1 = $(`[data-att="${i}"]`, m.body); y.task_type_id = t1 ? t1.value : (types[0] && types[0].id); const w = $(`[data-aw="${i}"]`, m.body); if (w && w.value) y.assignee = w.value; const d = $(`[data-ad="${i}"]`, m.body); if (d && d.value !== '') y.due_days = Number(d.value); }
+          if (y.type === 'notify') { const mm = $(`[data-am="${i}"]`, m.body); y.message = mm ? mm.value : ''; }
+          if (y.type === 'move_stage') { const s2 = $(`[data-ast="${i}"]`, m.body); y.stage = s2 ? s2.value : 'Ready to Upload'; }
+          return y;
+        });
+      };
+      $$('select', m.body).forEach((x) => { x.onchange = () => { grab(); draw(); }; });
+      $('#au-more', m.body).onclick = () => { grab(); a.actions.push({ type: 'notify', message: '' }); draw(); };
+      $$('[data-ax]', m.body).forEach((x) => { x.onclick = () => { grab(); a.actions.splice(+x.dataset.ax, 1); draw(); }; });
+      m.grab = grab;
+    };
+    draw();
+    $('[data-c]', m.root).onclick = m.close;
+    $('#au-save', m.root).onclick = (e) => busy(e.currentTarget, async () => {
+      m.grab();
+      if (!a.name.trim()) a.name = 'Automation';
+      if (a.actions.some((x) => x.type === 'create_task' && !x.task_type_id)) { toast('Pick a task type.', 'warning'); return; }
+      const row = { name: a.name.trim(), enabled: a.enabled !== false, trigger: a.trigger, actions: a.actions };
+      if (a.id) await db.update('automations', { id: a.id }, row); else await db.insert('automations', Object.assign({ workspace_id: S.ws.id }, row));
+      toast('Automation saved', 'success'); m.close();
+    });
+    const del = $('#au-del', m.root); if (del) del.onclick = async () => {
+      if (!(await confirmBox('Delete this automation?', 'Tasks it already made stay.', 'Delete', true))) return;
+      try { await db.remove('automations', { id: a.id }); m.close(); } catch (e2) { fail(e2); }
+    };
   }
 
   // What this workspace is set up for: which tabs it has and what things are called, and the idea template.
@@ -1659,19 +2069,21 @@
   async function settingsPeople(box) {
     const invites = await db.list('invites', { eq: { workspace_id: S.ws.id, accepted_at: null }, order: [['created_at', true]] });
     const chanNames = (ids) => !ids ? 'All channels' : ids.map((i) => chan(i).name).join(', ') || 'No channels';
-    box.innerHTML = `<div class="panel scroll-x" style="padding:0"><table class="table"><thead><tr><th>Person</th><th>Role</th><th>Channels</th><th></th></tr></thead><tbody>
-      ${S.access.role === 'owner' ? `<tr><td>${who(uid())}<div class="faint small">${esc(S.me.email)}</div></td><td><span class="chip st-pending">Owner</span></td><td>All</td><td class="faint small">You can see every workspace</td></tr>` : ''}
+    box.innerHTML = `<div class="panel scroll-x" style="padding:0"><table class="table"><thead><tr><th>Person</th><th>Access</th><th>Job roles</th><th>Channels</th><th></th></tr></thead><tbody>
+      ${S.access.role === 'owner' ? `<tr><td>${who(uid())}<div class="faint small">${esc(S.me.email)}</div></td><td><span class="chip st-pending">Owner</span></td><td>${userRoles(uid()).map((r) => `<span class="chip lg tchip" style="--tc:${esc(r.color)}">${esc(r.name)}</span>`).join(' ') || '<span class="faint small">—</span>'}</td><td>All</td><td class="faint small">You can see every workspace</td></tr>` : ''}
       ${S.members.map((mb) => `<tr><td>${who(mb.user_id)}<div class="faint small">${esc((prof(mb.user_id) || {}).email || '')}</div></td>
-        <td><select data-role="${mb.user_id}" style="width:auto" ${mb.user_id === uid() ? 'disabled' : ''}>${sel(['admin', 'production_manager', 'editor', 'member'].map((r) => [r, ROLE_LABEL[r]]), mb.role)}</select></td>
+        <td><select data-role="${mb.user_id}" style="width:auto" ${mb.user_id === uid() ? 'disabled' : ''}>${sel(ACCESS_LEVELS.map((r) => [r, ROLE_LABEL[r]]), mb.role)}</select></td>
+        <td>${userRoles(mb.user_id).map((r) => `<span class="chip lg tchip" style="--tc:${esc(r.color)}">${esc(r.name)}</span>`).join(' ') || '<span class="faint small">—</span>'}</td>
         <td><button class="btn small" data-chs="${mb.user_id}">${esc(chanNames(mb.channel_ids))}</button></td>
         <td>${mb.user_id === uid() ? '' : `<button class="btn small ghost danger" data-rm="${mb.user_id}">Remove</button>`}</td></tr>`).join('')}
       </tbody></table></div>
       ${invites.length ? `<div class="section-label">Invited, not signed in yet</div><div class="list">${invites.map((iv) => `<div class="item" style="cursor:default"><div class="main"><div class="title">${esc(iv.email)}</div><div class="sub">${esc(ROLE_LABEL[iv.role])} · ${esc(chanNames(iv.channel_ids))}</div></div><button class="btn small ghost danger" data-unv="${iv.id}">Cancel invite</button></div>`).join('')}</div>` : ''}
       <div class="panel" style="margin-top:16px"><h3>Invite someone</h3><div class="row2"><label class="field"><span>Google account email</span><input type="email" id="iv-email" placeholder="name@gmail.com"></label>
-        <label class="field"><span>Role</span><select id="iv-role">${sel([['editor', 'Editor'], ['production_manager', 'Production manager'], ['member', 'Member'], ['admin', 'Admin']], 'editor')}</select></label></div>
+        <label class="field"><span>Role</span><select id="iv-role">${sel([['editor', 'Editor'], ['contributor', 'Contributor'], ['production_manager', 'Production manager'], ['member', 'Member'], ['admin', 'Admin']], 'editor')}</select></label></div>
         <div class="field"><span style="display:block;font-size:12px;font-weight:700;color:var(--muted);margin-bottom:6px">Channels</span><label class="check" style="margin-right:14px"><input type="checkbox" id="iv-all" checked> All channels</label>${S.channels.map((c) => `<label class="check" style="margin-right:14px"><input type="checkbox" data-ivc="${c.id}"> ${esc(c.name)}</label>`).join('')}</div>
         <button class="btn primary" id="iv-go">Send invite</button><div class="faint small" style="margin-top:8px">They get access the first time they sign in with this Google account.</div></div>
-      <div class="panel"><h3>What each role can do</h3><div class="meta-list"><div><span>Admin</span><span class="small" style="text-align:right">Everything in this workspace, including people and settings</span></div><div><span>Production manager</span><span class="small" style="text-align:right">Ideas, approvals, pipelines, assigning editors and reviewing edits</span></div><div><span>Editor</span><span class="small" style="text-align:right">Only their own edits, once they're ready to edit</span></div><div><span>Member</span><span class="small" style="text-align:right">Create and approve ideas, see projects</span></div></div></div>`;
+      <div class="faint small" style="margin:12px 0 4px">Job roles (like Thumbnail editor) are set in Settings → Roles and automations.</div>
+      <div class="panel"><h3>What each access level can do</h3><div class="meta-list"><div><span>Admin</span><span class="small" style="text-align:right">Everything in this workspace, including people and settings</span></div><div><span>Production manager</span><span class="small" style="text-align:right">Ideas, approvals, pipelines, assigning editors and reviewing edits</span></div><div><span>Editor</span><span class="small" style="text-align:right">Only their own edits, once they're ready to edit, and their own tasks</span></div><div><span>Contributor</span><span class="small" style="text-align:right">Only the tasks given to them (for example thumbnails) and the videos those tasks are for</span></div><div><span>Member</span><span class="small" style="text-align:right">Create and approve ideas, see projects</span></div></div></div>`;
     $$('[data-role]', box).forEach((s) => { s.onchange = async () => { try { await db.update('workspace_members', { workspace_id: S.ws.id, user_id: s.dataset.role }, { role: s.value }); await loadAll(); toast('Role updated', 'success'); } catch (e) { fail(e); } }; });
     $$('[data-rm]', box).forEach((b) => { b.onclick = async () => { if (!(await confirmBox('Remove ' + name(b.dataset.rm) + '?', 'They lose access to this workspace straight away.', 'Remove', true))) return; try { await db.remove('workspace_members', { workspace_id: S.ws.id, user_id: b.dataset.rm }); await loadAll(); render(); } catch (e) { fail(e); } }; });
     $$('[data-unv]', box).forEach((b) => { b.onclick = async () => { try { await db.remove('invites', { id: b.dataset.unv }); render(); } catch (e) { fail(e); } }; });
