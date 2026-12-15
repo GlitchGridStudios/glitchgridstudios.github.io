@@ -62,6 +62,7 @@ function jobsEveryMinute() {
     try { out.alerts = jobAlerts_(); } catch (e) { console.error('alerts: ' + e); out.alertsError = String(e); }
     try { out.pdfs = jobPaymentPdfs_(); } catch (e) { console.error('pdfs: ' + e); out.pdfsError = String(e); }
     try { out.finSync = jobFinogginRequested_(); } catch (e) { console.error('fin sync: ' + e); out.finSyncError = String(e); }
+    try { out.uploads = jobUploads_(false); } catch (e) { console.error('uploads: ' + e); out.uploadsError = String(e); }
     return out;
   } finally { lock.releaseLock(); }
 }
@@ -271,6 +272,94 @@ function jobPaymentPdfs_() {
   });
   return done;
 }
+
+// ---------------------------------------------------------------- scheduled videos → live
+// Every 10 minutes: for each channel with a YouTube channel set, look at its latest public
+// uploads and match them to finished videos and Shorts that aren't live yet. A match needs the
+// same type (Short = 3 minutes or less), a similar title, and the go-live date within a day of
+// the scheduled date. Sure matches are marked live; close ones are suggested for a yes/no in the app.
+function jobUploads_(force) {
+  const props = props_();
+  const last = Number(props.getProperty('SB_LAST_UPLOADS') || 0);
+  if (!force && Date.now() - last < 10 * 60 * 1000) return null;
+  props.setProperty('SB_LAST_UPLOADS', String(Date.now()));
+  const chans = sbGet_('channels?select=id,workspace_id,name,extras&extras->>youtube=not.is.null');
+  const out = { channels: chans.length, marked: [], suggested: [] };
+  chans.forEach(function (c) {
+    try {
+      const waiting = sbGet_('projects?select=id,workspace_id,code,title,format,stage,scheduled_for,upload_match&channel_id=eq.' + c.id
+        + '&archived=is.false&paused=is.false&uploaded_on=is.null&stage=in.(%22Ready%20to%20Upload%22,%22Scheduled%22)');
+      if (!waiting.length) return;
+      const ex = c.extras || {};
+      if (!ex.youtube_uploads) {
+        const ch = ytChannel_(ex.youtube);
+        ex.youtube_uploads = ch.uploads; ex.youtube_channel_id = ch.id;
+        sb_('patch', 'channels?id=eq.' + c.id, { extras: ex }, 'return=minimal');
+      }
+      const items = YouTube.PlaylistItems.list('contentDetails', { playlistId: ex.youtube_uploads, maxResults: 30 }).items || [];
+      const ids = items.map(function (i) { return i.contentDetails.videoId; });
+      if (!ids.length) return;
+      const vids = (YouTube.Videos.list('snippet,contentDetails,status', { id: ids.join(',') }).items || [])
+        .filter(function (v) { return v.status && v.status.privacyStatus === 'public' && v.snippet && v.snippet.publishedAt; });
+      const used = {};
+      sbGet_('projects?select=youtube_url&channel_id=eq.' + c.id + '&youtube_url=not.is.null').forEach(function (r) {
+        const m = String(r.youtube_url).match(/(?:v=|youtu\.be\/|shorts\/)([\w-]{11})/); if (m) used[m[1]] = true;
+      });
+      waiting.forEach(function (p) {
+        const rejected = (p.upload_match && p.upload_match.rejected) || [];
+        let best = null;
+        vids.forEach(function (v) {
+          if (used[v.id] || rejected.indexOf(v.id) >= 0) return;
+          const secs = finIsoDuration_(v.contentDetails && v.contentDetails.duration);
+          if ((p.format === 'Short') !== (secs > 0 && secs <= 180)) return;
+          const live = Utilities.formatDate(new Date(v.snippet.publishedAt), CONFIG.timeZone, 'yyyy-MM-dd');
+          const sim = titleSim_(p.title, v.snippet.title);
+          const dateOk = !!p.scheduled_for && Math.abs(dayDiff_(live, p.scheduled_for)) <= 1;
+          const score = sim + (dateOk ? 0.5 : 0);
+          if (!best || score > best.score) best = { v: v, sim: sim, dateOk: dateOk, live: live, score: score };
+        });
+        if (!best) return;
+        const url = (p.format === 'Short' ? 'https://www.youtube.com/shorts/' : 'https://www.youtube.com/watch?v=') + best.v.id;
+        if (best.sim >= 0.5 && best.dateOk) {
+          sb_('patch', 'projects?id=eq.' + p.id, { uploaded_on: best.live, youtube_url: url, stage: 'Completed', upload_match: null }, 'return=minimal');
+          sb_('post', 'activity', { workspace_id: p.workspace_id, project_id: p.id, action: 'uploaded', detail: { date: best.live, url: url, auto: true } }, 'return=minimal');
+          used[best.v.id] = true;
+          out.marked.push(p.code);
+        } else if (best.sim >= 0.5 || best.dateOk) {
+          if (p.upload_match && p.upload_match.video_id === best.v.id) return;
+          const why = best.dateOk ? 'same type and day, title differs' : (p.scheduled_for ? 'title matches, different day' : 'title matches, no date set');
+          sb_('patch', 'projects?id=eq.' + p.id, { upload_match: { video_id: best.v.id, url: url, title: best.v.snippet.title, published: best.live,
+            score: Math.round(best.sim * 100) / 100, reason: why, rejected: rejected } }, 'return=minimal');
+          out.suggested.push(p.code);
+        }
+      });
+    } catch (e) { console.error('uploads ' + c.name + ': ' + e); out.error = String(e); }
+  });
+  return out;
+}
+function ytChannel_(raw) {
+  const text = String(raw || '').trim().replace(/^https?:\/\/(www\.|m\.)?youtube\.com\//i, '').replace(/^\/+|\/+$/g, '');
+  const opts = {};
+  const m = text.match(/(?:^|channel\/)(UC[\w-]{22})/);
+  if (m) opts.id = m[1]; else { let h = text.split('/')[0].split('?')[0]; if (h.charAt(0) !== '@') h = '@' + h; opts.forHandle = h; }
+  const item = (YouTube.Channels.list('contentDetails', opts).items || [])[0];
+  if (!item) throw new Error('YouTube channel not found: ' + raw);
+  return { id: item.id, uploads: item.contentDetails.relatedPlaylists.uploads };
+}
+// How alike two titles are, 0–1 (shared words, ignoring case, emoji and punctuation).
+function titleSim_(a, b) {
+  const words = function (t) {
+    return String(t || '').toLowerCase().replace(/[^\p{L}\p{N}\s]/gu, ' ').split(/\s+/)
+      .filter(function (w) { return w.length > 1 && ['the', 'and', 'but', 'with', 'for', 'short'].indexOf(w) < 0; });
+  };
+  const A = uniq_(words(a)), B = uniq_(words(b));
+  if (!A.length || !B.length) return 0;
+  const inB = {}; B.forEach(function (w) { inB[w] = true; });
+  const shared = A.filter(function (w) { return inB[w]; }).length;
+  return (2 * shared) / (A.length + B.length);
+}
+function dayDiff_(a, b) { return Math.round((new Date(a + 'T12:00:00Z') - new Date(String(b).slice(0, 10) + 'T12:00:00Z')) / 86400000); }
+function checkUploadsNow() { return jobUploads_(true); }
 
 // Run this from the editor to check everything is connected (writes nothing).
 function testJobs() {
