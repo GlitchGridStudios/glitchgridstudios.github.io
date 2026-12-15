@@ -45,6 +45,7 @@
   const stChip = (st) => `<span class="chip st-${esc(st)}">${esc(STATUS_LABEL[st] || st)}</span>`;
   const esChip = (st) => st ? `<span class="chip es-${esc(st)}">${esc(EDIT_LABEL[st] || st)}</span>` : '';
   const inChannel = (row) => S.channel === 'all' || row.channel_id === S.channel;
+  const driveId = (t) => { t = String(t || '').trim(); const m = t.match(/\/folders\/([\w-]{10,})/) || t.match(/[?&]id=([\w-]{10,})/); return m ? m[1] : (/^[\w-]{10,}$/.test(t) ? t : null); };
   const needVotes = () => (S.ws && S.ws.approvals_needed) || 2;
 
   function toast(msg, kind) {
@@ -555,7 +556,7 @@
             <div><span>Format</span>${esc(p.format)}</div>
             <div><span>Record date</span>${edit ? `<input type="date" id="p-rec" value="${esc(p.record_date || '')}" style="width:auto">` : esc(fmtDate(p.record_date) || '—')}</div>
             <div><span>Edit due</span>${edit ? `<input type="date" id="p-due" value="${esc(p.due_date || '')}" style="width:auto">` : esc(fmtDate(p.due_date) || '—')}</div>
-            <div><span>Drive folder</span>${folder ? `<a href="${esc(folder)}" target="_blank" rel="noopener">${svg('folder')} Open</a>` : '<span class="faint">Not linked</span>'}</div>
+            <div><span>Drive folder</span>${folder ? `<a href="${esc(folder)}" target="_blank" rel="noopener">${svg('folder')} Open</a>` : `<span class="faint">${chan(p.channel_id).extras && chan(p.channel_id).extras.drive_folder_id ? 'Being created…' : 'Not linked'}</span>`}</div>
           </div>${edit ? `<label class="field" style="margin:12px 0 0"><span>Drive folder link</span><input type="text" id="p-folder" value="${esc(folder || '')}" placeholder="https://drive.google.com/…"></label>` : ''}</div>
           <div class="panel"><h3>Editor</h3>
             <div class="small" style="margin-bottom:8px">${editorLine(p)}${!p.assigned_editor && p.planned_editor ? '<div class="faint small" style="margin-top:4px">Not visible to them until it\'s ready to edit.</div>' : ''}</div>
@@ -762,7 +763,7 @@
     const box = $('#fin', main); if (!box) return;
     box.innerHTML = `<div class="toolbar"><select id="fin-month" style="width:auto">${sel(months.map((m) => [m, label(m)]), S.finMonth)}</select><span class="muted small">${esc(st.channel_handle || '')} · £${esc(st.rate_video ?? 25)} per video, £${esc(st.rate_short ?? 5)} per Short</span></div>
       <div class="stats"><div class="stat"><div class="k">Videos</div><div class="v">${vids}</div></div><div class="stat"><div class="k">Shorts</div><div class="v">${shorts}</div></div><div class="stat"><div class="k">Due</div><div class="v">${money(sum)}</div></div><div class="stat"><div class="k">Removed</div><div class="v">${list.length - counted.length}</div></div></div>
-      <div class="notice">Automatic syncing with YouTube moves over in the next step. Until then, the current site keeps syncing as normal.</div>
+      <div class="notice">New uploads are added from YouTube every hour and matched to their FNG code automatically.</div>
       <div class="panel scroll-x" style="padding:0"><table class="table"><thead><tr><th>Live</th><th>Type</th><th>Title</th><th>Code</th><th class="num">Amount</th><th>Status</th></tr></thead><tbody>${list.map((r) => `<tr><td>${esc(fmtDate(r.live_date))}</td><td>${esc(r.kind)}</td><td>${r.link ? `<a href="${esc(r.link)}" target="_blank" rel="noopener">${esc(r.title)}</a>` : esc(r.title)}</td><td>${can('finoggin_edit') ? `<input type="text" data-code="${esc(r.video_key)}" value="${esc(r.code || '')}" style="width:110px;padding:6px 8px">` : esc(r.code || '—')}</td><td class="num">${money(r.amount)}</td><td>${can('finoggin_edit') ? `<select data-st="${esc(r.video_key)}" style="width:auto;padding:6px 30px 6px 8px">${sel([['Counted', 'Counted'], ['Removed', 'Removed']], r.status)}</select>` : esc(r.status)}</td></tr>`).join('') || '<tr><td colspan="6" class="faint">No uploads this month.</td></tr>'}</tbody></table></div>`;
     $('#fin-month', box).onchange = (e) => { S.finMonth = e.target.value; render(); };
     $$('[data-st]', box).forEach((s) => { s.onchange = async () => { try { await db.update('finoggin_uploads', { workspace_id: S.ws.id, video_key: s.dataset.st }, { status: s.value }); render(); } catch (e) { fail(e); } }; });
@@ -784,7 +785,7 @@
     box.innerHTML = `<div class="panel"><h3>Workspace</h3><div class="row2"><label class="field"><span>Name</span><input type="text" id="w-name" value="${esc(S.ws.name)}"></label>
       <label class="field"><span>Approvals needed to move an idea to Preparation</span><select id="w-need">${sel([1, 2, 3, 4].map((n) => [n, n + ' approval' + (n > 1 ? 's' : '')]), S.ws.approvals_needed)}</select></label></div><button class="btn" id="w-save">Save</button></div>
       <div class="topbar" style="margin:22px 0 10px"><h1 style="font-size:17px">Channels</h1><button class="btn primary" id="c-add">${svg('plus')}<span>Add channel</span></button></div>
-      <div class="list">${S.channels.map((c) => `<div class="item" style="cursor:default"><span class="dot-sw" style="background:${esc(c.color)}"></span><div class="main"><div class="title">${esc(c.name)} <span class="muted small">· prefix ${esc(c.prefix)}</span></div><div class="sub">Default editor: ${c.default_editor ? esc(name(c.default_editor)) : 'none'}${c.extras && c.extras.uploads_tracker ? ' · uploads tracker' : ''}</div></div><button class="btn small" data-ch="${c.id}">Edit</button></div>`).join('') || '<div class="empty">No channels yet.</div>'}</div>
+      <div class="list">${S.channels.map((c) => `<div class="item" style="cursor:default"><span class="dot-sw" style="background:${esc(c.color)}"></span><div class="main"><div class="title">${esc(c.name)} <span class="muted small">· prefix ${esc(c.prefix)}</span></div><div class="sub">Default editor: ${c.default_editor ? esc(name(c.default_editor)) : 'none'} · ${c.extras && c.extras.drive_folder_id ? 'Drive folder set' : 'no Drive folder'}${c.extras && c.extras.uploads_tracker ? ' · uploads tracker' : ''}</div></div><button class="btn small" data-ch="${c.id}">Edit</button></div>`).join('') || '<div class="empty">No channels yet.</div>'}</div>
       <div class="faint small" style="margin-top:10px">Ideas sent to the pipeline get the channel's default editor as their planned editor. It's handed over when the video is marked ready to edit.</div>`;
     $('#w-save', box).onclick = (e) => busy(e.currentTarget, async () => {
       const rows = await db.update('workspaces', { id: S.ws.id }, { name: $('#w-name', box).value.trim() || S.ws.name, approvals_needed: Number($('#w-need', box).value) });
@@ -799,11 +800,13 @@
       body: `<label class="field"><span>Name</span><input type="text" id="ch-name" value="${esc(c.name)}"></label>
         <div class="row2"><label class="field"><span>Project code prefix</span><input type="text" id="ch-prefix" value="${esc(c.prefix)}" placeholder="J"></label><label class="field"><span>Colour</span><input type="color" id="ch-color" value="${esc(c.color)}" style="height:42px;width:100%;padding:4px;background:var(--surface-2);border:1px solid var(--border-strong);border-radius:10px"></label></div>
         <label class="field"><span>Default editor</span><select id="ch-editor">${sel(memberOptions(null, 'No default'), c.default_editor || '')}</select></label>
+        <label class="field"><span>Drive folder for this channel's projects</span><input type="text" id="ch-drive" value="${esc(c.extras && c.extras.drive_folder_id ? 'https://drive.google.com/drive/folders/' + c.extras.drive_folder_id : '')}" placeholder="Paste the Drive folder link"></label>
+        <div class="faint small" style="margin:-8px 0 14px">New projects get a folder in here automatically, with Footage, Assets, QC and Completed inside.</div>
         <label class="check"><input type="checkbox" id="ch-up" ${c.extras && c.extras.uploads_tracker ? 'checked' : ''}> Uploads tracker (Finoggin-style)</label>`,
       foot: '<button class="btn primary" id="ch-save">Save</button>' });
     $('#ch-save', m.root).onclick = (e) => busy(e.currentTarget, async () => {
       const row = { name: $('#ch-name', m.root).value.trim(), prefix: $('#ch-prefix', m.root).value.trim().toUpperCase(), color: $('#ch-color', m.root).value,
-        default_editor: $('#ch-editor', m.root).value || null, extras: Object.assign({}, c.extras || {}, { uploads_tracker: $('#ch-up', m.root).checked }) };
+        default_editor: $('#ch-editor', m.root).value || null, extras: Object.assign({}, c.extras || {}, { uploads_tracker: $('#ch-up', m.root).checked, drive_folder_id: driveId($('#ch-drive', m.root).value) }) };
       if (!row.name || !row.prefix) { toast('Give the channel a name and a prefix.', 'warning'); return; }
       let chId = c.id;
       if (c.id) await db.update('channels', { id: c.id }, row); else chId = (await db.insert('channels', Object.assign({ workspace_id: S.ws.id, sort: S.channels.length }, row))).id;
