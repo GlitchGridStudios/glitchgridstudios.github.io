@@ -466,8 +466,9 @@
   // The board shows three groups; each card keeps its detailed stage as a tag.
   const GROUPS = [
     { key: 'record', label: 'Ready to record', stages: ['Ready to Record', 'Awaiting Footage'], dropStage: 'Ready to Record' },
-    { key: 'production', label: 'In production', stages: ['Ready to Edit', 'Editing', 'QC', 'Revisions', 'Ready to Upload', 'Scheduled'], dropStage: 'Ready to Edit' },
-    { key: 'done', label: 'Completed', stages: ['Completed'], dropStage: 'Completed' },
+    { key: 'production', label: 'In production', stages: ['Ready to Edit', 'Editing', 'QC', 'Revisions'], dropStage: 'Ready to Edit' },
+    // An edit approved in QC lands here as Ready to Upload; uploading and scheduling happen from Completed.
+    { key: 'done', label: 'Completed', stages: ['Ready to Upload', 'Scheduled', 'Completed'], dropStage: 'Ready to Upload' },
   ];
   const stageChip = (st) => `<span class="chip stage-chip">${esc(st)}</span>`;
   function viewPipeline(main) {
