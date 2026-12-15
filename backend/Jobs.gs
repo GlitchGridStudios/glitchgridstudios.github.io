@@ -32,7 +32,7 @@ function sb_(method, path, body, prefer) {
     headers: { apikey: sbKey_(), Prefer: prefer || 'return=representation' },
   };
   if (body !== undefined) opts.payload = JSON.stringify(body);
-  const res = UrlFetchApp.fetch(SB.URL + '/rest/v1/' + path, opts);
+  const res = UrlFetchApp.fetch(SB.URL + '/rest/v1/' + path.replace(/>/g, '%3E'), opts);
   const code = res.getResponseCode();
   const text = res.getContentText();
   if (code >= 300) throw new Error('Supabase ' + method + ' ' + path.split('?')[0] + ' failed (' + code + '): ' + text.slice(0, 300));
