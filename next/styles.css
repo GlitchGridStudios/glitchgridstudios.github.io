@@ -335,3 +335,5 @@ label.field > span { display: block; font-size: 12px; font-weight: 700; color: v
 .handover > div { flex: 1; min-width: 200px; }
 .notice { background: var(--surface-2); border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; font-size: 13.5px; color: var(--text-soft); margin-bottom: 14px; }
 .dot-sw { width: 10px; height: 10px; border-radius: 50%; display: inline-block; }
+.stage-chip { background: #1f2230; color: #aeb3c2; border: 1px solid var(--border); font-weight: 600; }
+.board.pipe3 { grid-auto-columns: minmax(260px, 1fr); }

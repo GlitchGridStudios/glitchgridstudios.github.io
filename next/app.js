@@ -19,7 +19,7 @@
   const S = {
     user: null, me: null, workspaces: [], ws: null, access: null,
     channels: [], members: [], profiles: {}, ideas: [], votes: [], projects: [],
-    view: null, channel: 'all', ideaCol: 'pending', pipeTab: 'board', editsFilter: 'active', settingsTab: 'workspace',
+    view: null, channel: 'all', ideaCol: 'pending', pipeCol: 'record', pipeTab: 'board', editsFilter: 'active', settingsTab: 'workspace',
     finMonth: null, modalOpen: false, rt: null,
   };
 
@@ -463,13 +463,21 @@
 
   // ------------------------------------------------------------------ pipeline
   const editorLine = (p) => p.assigned_editor ? who(p.assigned_editor) : p.planned_editor ? `<span class="who">${avatar(p.planned_editor)}Planned: ${esc(name(p.planned_editor))}</span>` : '<span class="faint">Unassigned</span>';
+  // The board shows three groups; each card keeps its detailed stage as a tag.
+  const GROUPS = [
+    { key: 'record', label: 'Ready to record', stages: ['Ready to Record', 'Awaiting Footage'], dropStage: 'Ready to Record' },
+    { key: 'production', label: 'In production', stages: ['Ready to Edit', 'Editing', 'QC', 'Revisions', 'Ready to Upload', 'Scheduled'], dropStage: 'Ready to Edit' },
+    { key: 'done', label: 'Completed', stages: ['Completed'], dropStage: 'Completed' },
+  ];
+  const stageChip = (st) => `<span class="chip stage-chip">${esc(st)}</span>`;
   function viewPipeline(main) {
     const all = S.projects.filter((p) => inChannel(p) && !p.parent_id);
     const active = all.filter((p) => !p.paused);
     const paused = all.filter((p) => p.paused);
     const shorts = (p) => S.projects.filter((x) => x.parent_id === p.id).length;
+    const order = (a, b) => STAGES.indexOf(a.stage) - STAGES.indexOf(b.stage) || a.code.localeCompare(b.code, undefined, { numeric: true });
     const card = (p) => `<button class="tcard ${p.paused ? 'paused' : ''}" draggable="${can('projects_edit') && !p.paused ? 'true' : 'false'}" data-proj="${esc(p.id)}">
-      <span class="pid">${esc(p.code)}</span><span class="t">${esc(p.title)}</span>
+      <span class="foot" style="color:inherit"><span class="pid">${esc(p.code)}</span>${stageChip(p.stage)}</span><span class="t">${esc(p.title)}</span>
       <span class="chips">${S.channel === 'all' ? chanChip(p.channel_id) : ''}<span class="chip lg">${esc(p.format)}</span>${shorts(p) ? `<span class="chip lg">+${shorts(p)} Short${shorts(p) > 1 ? 's' : ''}</span>` : ''}${esChip(p.edit_status)}</span>
       <span class="foot">${editorLine(p)}</span></button>`;
     const title = S.channel === 'all' ? 'Pipeline' : chan(S.channel).name + ' pipeline';
@@ -477,9 +485,11 @@
       + `<div class="seg" style="margin-bottom:14px"><button class="${S.pipeTab === 'board' ? 'active' : ''}" data-tab="board">Board</button><button class="${S.pipeTab === 'paused' ? 'active' : ''}" data-tab="paused">Paused · ${paused.length}</button></div>`
       + (S.pipeTab === 'paused'
         ? `<div class="notice">Paused projects were moved back to ideation. They keep their code and folder, and come back here when they're sent to the pipeline again.</div><div class="list">${paused.map((p) => `<button class="item" data-proj="${esc(p.id)}" style="text-align:left;color:inherit;font:inherit"><div class="main"><div class="title"><span class="pid">${esc(p.code)}</span> ${esc(p.title)}</div><div class="sub">${chanChip(p.channel_id)} In ideation: ${esc(COL_NAME[(S.ideas.find((i) => i.id === p.idea_id) || {}).board_column] || '—')}</div></div></button>`).join('') || '<div class="empty">No paused projects.</div>'}</div>`
-        : `<div class="board-wrap"><div class="board pipe">${STAGES.map((st) => { const items = active.filter((p) => p.stage === st); return `<section class="col" data-drop="${esc(st)}" aria-label="${esc(st)}"><div class="col-head"><h2>${esc(st)}<span class="n">${items.length}</span></h2></div>${items.map(card).join('')}</section>`; }).join('')}</div></div>`);
+        : `<div class="coltabs">${GROUPS.map((g) => `<button class="pill ${S.pipeCol === g.key ? 'active' : ''}" data-pcol="${g.key}">${esc(g.label)} · ${active.filter((p) => g.stages.includes(p.stage)).length}</button>`).join('')}</div>
+          <div class="board-wrap"><div class="board ideas-board pipe3">${GROUPS.map((g) => { const items = active.filter((p) => g.stages.includes(p.stage)).sort(order); return `<section class="col ${S.pipeCol === g.key ? 'show' : ''}" data-drop="${g.key}" aria-label="${esc(g.label)}"><div class="col-head"><h2>${esc(g.label)}<span class="n">${items.length}</span></h2></div>${items.map(card).join('') || '<div class="faint small" style="padding:6px 4px">Nothing here</div>'}</section>`; }).join('')}</div></div>`);
     bindChanBar(main);
     $$('[data-tab]', main).forEach((b) => { b.onclick = () => { S.pipeTab = b.dataset.tab; render(); }; });
+    $$('[data-pcol]', main).forEach((b) => { b.onclick = () => { S.pipeCol = b.dataset.pcol; render(); }; });
     $$('[data-proj]', main).forEach((b) => {
       b.onclick = () => openProject(b.dataset.proj);
       b.ondragstart = (e) => { e.dataTransfer.setData('text/plain', b.dataset.proj); };
@@ -490,8 +500,13 @@
       col.ondrop = async (e) => {
         e.preventDefault(); col.classList.remove('drop');
         const p = S.projects.find((x) => x.id === e.dataTransfer.getData('text/plain'));
-        if (!p || p.stage === col.dataset.drop) return;
-        try { await db.rpc('set_project_stage', { p_project: p.id, p_stage: col.dataset.drop }); await refresh(); } catch (er) { fail(er); }
+        const g = GROUPS.find((x) => x.key === col.dataset.drop);
+        if (!p || !g || g.stages.includes(p.stage)) return;   // moving within a group: change the stage in the project
+        try {
+          await db.rpc('set_project_stage', { p_project: p.id, p_stage: g.dropStage });
+          if (g.key === 'production' && PRE_EDIT.includes(p.stage)) toast(p.planned_editor ? 'Handed to ' + name(p.planned_editor) : 'Ready to edit — no editor planned yet', p.planned_editor ? 'success' : 'warning');
+          await refresh();
+        } catch (er) { fail(er); }
       };
     });
   }
