@@ -210,25 +210,45 @@
     for (const f of imgs) out.push(await uploadFile(f, 'media'));
     return out;
   }
-  // Paste, drop or pick images into a text box; each becomes an image line in the text.
+  // Paste, drop or pick images into a text box. The box only shows the writing; the images show as
+  // thumbnails under it. Reading .value still gives the text with the image lines after it (as saved).
+  const NATIVE_VALUE = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value');
+  function splitImages(v) {
+    const imgs = Array.from(String(v || '').matchAll(IMG_TOKEN)).map((m) => m[1]);
+    if (!imgs.length) return { text: String(v || ''), imgs };
+    const text = String(v).replace(/\n?!\[[^\]]*\]\(gg:[^)\s]+\)[ \t]*\n?/g, '\n').replace(/\n{3,}/g, '\n\n').replace(/^\n+|\s+$/g, '');
+    return { text, imgs };
+  }
   function imageBox(ta) {
-    const insert = (paths) => {
-      if (!paths.length) return;
-      const add = paths.map((p) => `![image](gg:${p})`).join('\n');
-      const pre = ta.value.slice(0, ta.selectionStart);
-      ta.setRangeText((pre && !pre.endsWith('\n') ? '\n' : '') + add + '\n', ta.selectionStart, ta.selectionEnd, 'end');
-      ta.dispatchEvent(new Event('input'));
+    if (ta._imgBox) return ta._imgBox;
+    let imgs = [];
+    const raw = () => NATIVE_VALUE.get.call(ta);
+    let prev = ta.nextElementSibling && ta.nextElementSibling.classList.contains('ta-preview') ? ta.nextElementSibling : null;
+    if (!prev) { prev = document.createElement('div'); prev.className = 'ta-preview'; ta.insertAdjacentElement('afterend', prev); }
+    const draw = () => {
+      prev.innerHTML = imgs.map((p, i) => `<span class="ta-img"><img data-gg="${esc(p)}" alt="Image ${i + 1}"><button type="button" class="ta-x" data-ix="${i}" aria-label="Remove image ${i + 1}">${svg('x')}</button></span>`).join('');
+      $$('[data-ix]', prev).forEach((b) => { b.onclick = (e) => { e.preventDefault(); e.stopPropagation(); imgs.splice(+b.dataset.ix, 1); draw(); ta.dispatchEvent(new Event('input')); }; });
+      hydrate(prev);
     };
-    // Thumbnails of the images in the text, under the box.
-    const prev = ta.parentElement && $('.ta-preview', ta.parentElement);
-    const showPrev = () => { if (!prev) return; const ps = Array.from(ta.value.matchAll(IMG_TOKEN)).map((m) => m[1]); prev.innerHTML = ps.map((p) => `<img data-gg="${esc(p)}" alt="">`).join(''); hydrate(prev); };
-    if (prev) { let t = null; ta.addEventListener('input', () => { clearTimeout(t); t = setTimeout(showPrev, 300); }); showPrev(); }
-    const handle = async (files) => { try { insert(await uploadImages(files)); } catch (e) { fail(e); } };
+    const take = (v) => { const r = splitImages(v); NATIVE_VALUE.set.call(ta, r.text); return r.imgs; };
+    // .value = writing + image lines, so every save keeps working as before
+    Object.defineProperty(ta, 'value', {
+      configurable: true,
+      get() { const t = raw(); if (!imgs.length) return t; const body = t.replace(/\s+$/, ''); return (body ? body + '\n' : '') + imgs.map((p) => `![image](gg:${p})`).join('\n'); },
+      set(v) { imgs = take(v); draw(); },
+    });
+    imgs = take(raw());
+    draw();
+    // Image lines typed or pasted as text (e.g. copied from another brief) become thumbnails too.
+    ta.addEventListener('input', () => { if (IMG_TOKEN.test(raw())) { IMG_TOKEN.lastIndex = 0; const pos = ta.selectionStart; imgs = imgs.concat(take(raw())); draw(); try { ta.setSelectionRange(pos, pos); } catch (e) { /* ignore */ } } IMG_TOKEN.lastIndex = 0; });
+    const add = (paths) => { if (!paths.length) return; imgs = imgs.concat(paths); draw(); ta.dispatchEvent(new Event('input')); };
+    const handle = async (files) => { try { add(await uploadImages(files)); } catch (e) { fail(e); } };
     ta.addEventListener('paste', (e) => { const files = Array.from((e.clipboardData && e.clipboardData.files) || []); if (files.some((f) => /^image\//.test(f.type))) { e.preventDefault(); handle(files); } });
     ta.addEventListener('dragover', (e) => { if (e.dataTransfer && Array.from(e.dataTransfer.types).includes('Files')) { e.preventDefault(); ta.classList.add('drop'); } });
     ta.addEventListener('dragleave', () => ta.classList.remove('drop'));
     ta.addEventListener('drop', (e) => { ta.classList.remove('drop'); const files = Array.from((e.dataTransfer && e.dataTransfer.files) || []); if (files.length) { e.preventDefault(); handle(files); } });
-    return { pick: async () => handle(await pickFiles(true)) };
+    ta._imgBox = { pick: async () => handle(await pickFiles(true)) };
+    return ta._imgBox;
   }
 
   function toast(msg, kind, onClick) {
