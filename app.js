@@ -178,22 +178,246 @@
     ov.onclick = () => ov.remove();
     document.body.appendChild(ov);
   }
-  // Text with clickable links and inline images: ![image](gg:<path>).
+  // ------------------------------------------------------------------ formatted text
+  // Text is stored as plain text with a few light marks, so it stays readable anywhere:
+  //   **bold**  *italic*  ++underline++  ~~strike~~  "## " heading  "- " bullet  "1. " numbered
+  //   "- [ ] " / "- [x] " checklist  ![image](gg:<path>) image. Links become clickable, and
+  //   YouTube and image links also show a preview under the line.
   const IMG_TOKEN = /!\[[^\]]*\]\(gg:([^)\s]+)\)/g;
-  function linkify(escaped) {
-    return escaped.replace(/\bhttps?:\/\/[^\s<]+/g, (u) => {
+  const URL_RE = /\bhttps?:\/\/[^\s<>"]+/g;
+  function ytId(u) {
+    const m = String(u).match(/(?:youtube\.com\/(?:watch\?(?:[^#\s]*&)?v=|shorts\/|live\/|embed\/)|youtu\.be\/)([\w-]{11})/);
+    return m ? { id: m[1], short: /\/shorts\//.test(u) } : null;
+  }
+  const isImgUrl = (u) => /^https?:\/\/[^?#\s]+\.(png|jpe?g|gif|webp|avif)(\?[^\s]*)?$/i.test(u);
+  function linkHtml(url) {
+    const yt = ytId(url);
+    return `<a href="${esc(url)}" target="_blank" rel="noopener">${yt ? '▶ ' : ''}${esc(url.replace(/^https?:\/\/(www\.)?/, '').slice(0, 60))}${url.length > 68 ? '…' : ''}</a>`;
+  }
+  function embedHtml(url) {
+    const yt = ytId(url);
+    if (yt) return `<div class="embed yt${yt.short ? ' short' : ''}" data-yt="${yt.id}" role="button" tabindex="0" aria-label="Play video"><img src="https://i.ytimg.com/vi/${yt.id}/hqdefault.jpg" alt="" loading="lazy" onerror="this.style.visibility='hidden'"><span class="play">${svg('play')}</span></div>`;
+    if (isImgUrl(url)) return `<a class="embed pic" href="${esc(url)}" target="_blank" rel="noopener"><img src="${esc(url)}" alt="" loading="lazy" referrerpolicy="no-referrer"></a>`;
+    return '';
+  }
+  // Light marks inside a line. mode 'view' makes links and images; 'edit' is for the editor.
+  function inlineFmt(raw, mode) {
+    const keep = []; const ph = (h) => '\u0001' + (keep.push(h) - 1) + '\u0001';
+    const urls = [];
+    let t = String(raw);
+    t = t.replace(IMG_TOKEN, (m, p) => (mode === 'view' ? ph(`<img class="rimg" data-gg="${esc(p)}" alt="">`) : ''));
+    t = t.replace(URL_RE, (u) => {
       const trail = (u.match(/[.,!?;:)\]]+$/) || [''])[0];
       const url = trail ? u.slice(0, -trail.length) : u;
-      const yt = /youtu\.?be/.test(url);
-      return `<a href="${url}" target="_blank" rel="noopener">${yt ? '▶ ' : ''}${url.replace(/^https?:\/\/(www\.)?/, '').slice(0, 60)}${url.length > 68 ? '…' : ''}</a>${trail}`;
+      if (mode !== 'view') return ph(esc(url)) + trail;
+      urls.push(url); return ph(linkHtml(url)) + trail;
+    });
+    t = esc(t)
+      .replace(/\*\*(\S(?:[^\u0001]*?\S)?)\*\*/g, '<b>$1</b>')
+      .replace(/\+\+(\S(?:[^\u0001]*?\S)?)\+\+/g, '<u>$1</u>')
+      .replace(/~~(\S(?:[^\u0001]*?\S)?)~~/g, '<s>$1</s>')
+      .replace(/(^|[^*\w])\*(?!\s)([^*\u0001]*?\S)\*(?!\w)/g, '$1<i>$2</i>');
+    t = t.replace(/\u0001(\d+)\u0001/g, (m, i) => keep[+i]);
+    return { html: t, urls };
+  }
+  // Split text into blocks: headings, list items (bullet / numbered / check), lines and gaps.
+  function textBlocks(text) {
+    return String(text == null ? '' : text).replace(/\r/g, '').split('\n').map((line) => {
+      let m;
+      if ((m = line.match(/^(\s*)[-*•]\s\[( |x|X)\]\s?(.*)$/))) return { t: 'ck', lv: Math.min(2, Math.floor(m[1].length / 2)), done: m[2] !== ' ', s: m[3] };
+      if ((m = line.match(/^(\s*)[-*•]\s(.*)$/))) return { t: 'ul', lv: Math.min(2, Math.floor(m[1].length / 2)), s: m[2] };
+      if ((m = line.match(/^(\s*)\d+[.)]\s(.*)$/))) return { t: 'ol', lv: Math.min(2, Math.floor(m[1].length / 2)), s: m[2] };
+      if ((m = line.match(/^#{1,3}\s(.*)$/))) return { t: 'h', s: m[1] };
+      if (!line.trim()) return { t: 'gap' };
+      return { t: 'p', s: line };
     });
   }
-  function rich(text) {
-    const out = []; let last = 0; const s = String(text == null ? '' : text);
-    s.replace(IMG_TOKEN, (m, p, at) => { out.push(linkify(esc(s.slice(last, at)))); out.push(`<img class="rimg" data-gg="${esc(p)}" alt="">`); last = at + m.length; return m; });
-    out.push(linkify(esc(s.slice(last))));
-    return out.join('').replace(/(<img[^>]*>)\n/g, '$1');
+  function blocksHtml(text, mode) {
+    const bl = textBlocks(text); const out = []; let i = 0;
+    const embeds = (urls) => (mode === 'view' ? urls.map(embedHtml).join('') : '');
+    while (i < bl.length) {
+      const b = bl[i];
+      if (b.t === 'ul' || b.t === 'ol' || b.t === 'ck') {
+        const tag = b.t === 'ol' ? 'ol' : 'ul'; const items = [];
+        while (i < bl.length && bl[i].t === b.t) {
+          const x = bl[i++]; const f = inlineFmt(x.s, mode);
+          items.push(`<li${x.lv ? ` class="lv${x.lv}"` : ''}${x.t === 'ck' ? ` data-done="${x.done ? 1 : 0}"` : ''}>${f.html || (mode === 'edit' ? '<br>' : '')}${embeds(f.urls)}</li>`);
+        }
+        out.push(`<${tag}${b.t === 'ck' ? ' class="ck"' : ''}>${items.join('')}</${tag}>`);
+        continue;
+      }
+      i++;
+      if (b.t === 'gap') { out.push(mode === 'edit' ? '<div><br></div>' : '<div class="gap"></div>'); continue; }
+      const f = inlineFmt(b.s, mode);
+      if (b.t === 'h') out.push(`<h3>${f.html || '<br>'}</h3>${embeds(f.urls)}`);
+      else if (mode === 'edit') out.push(`<div>${f.html || '<br>'}</div>`);
+      else out.push(`<div class="ln">${f.html}</div>${embeds(f.urls)}`);
+    }
+    return out.join('');
   }
+  function rich(text) {
+    const s = String(text == null ? '' : text);
+    if (!s.trim()) return '';
+    return `<div class="fmt">${blocksHtml(s, 'view')}</div>`;
+  }
+  // Plain words without the marks (for short previews).
+  function plainText(text) {
+    return String(text || '').replace(IMG_TOKEN, '').replace(/\*\*|\+\+|~~/g, '').replace(/^\s*(#{1,3}|[-*•](\s\[[ xX]\])?|\d+[.)])\s/gm, '').trim();
+  }
+  // Editor contents back to text with marks.
+  function serializeRte(root) {
+    const lines = []; let cur = '';
+    const flush = () => { lines.push(cur); cur = ''; };
+    const wrap = (mark, inner) => { const lead = inner.match(/^\s*/)[0], trail = inner.match(/\s*$/)[0], core = inner.trim(); return core && !/\n/.test(core) ? lead + mark + core + mark + trail : inner; };
+    const styleOf = (el) => { const st = el.style || {}; return { b: /^(bold|[6-9]00)$/.test(st.fontWeight || ''), nb: /^(normal|[1-4]00)$/.test(st.fontWeight || ''), i: st.fontStyle === 'italic', u: /underline/.test(st.textDecoration || st.textDecorationLine || ''), s: /line-through/.test(st.textDecoration || st.textDecorationLine || '') }; };
+    function inline(node) {
+      if (node.nodeType === 3) return node.nodeValue.replace(/ /g, ' ').replace(/\n/g, ' ');
+      if (node.nodeType !== 1) return '';
+      const tag = node.tagName.toLowerCase();
+      if (tag === 'br') return '\n';
+      if (tag === 'img' || tag === 'style' || tag === 'script') return '';
+      let inner = Array.from(node.childNodes).map(inline).join('');
+      const st = styleOf(node);
+      if ((tag === 'b' || tag === 'strong' || st.b) && !st.nb) inner = wrap('**', inner);
+      if (tag === 'i' || tag === 'em' || st.i) inner = wrap('*', inner);
+      if (tag === 'u' || st.u) inner = wrap('++', inner);
+      if (tag === 's' || tag === 'strike' || tag === 'del' || st.s) inner = wrap('~~', inner);
+      if (tag === 'a') { const href = node.getAttribute('href') || ''; const txt = inner.trim(); if (/^https?:/.test(href) && txt && txt !== href && !txt.startsWith('http')) inner = txt + ' ' + href; }
+      return inner;
+    }
+    const pushInline = (str) => { const parts = str.split('\n'); parts.forEach((x, k) => { cur += x; if (k < parts.length - 1) flush(); }); };
+    function block(node, listCtx) {
+      if (node.nodeType === 3) { pushInline(inline(node)); return; }
+      if (node.nodeType !== 1) return;
+      const tag = node.tagName.toLowerCase();
+      if (tag === 'ul' || tag === 'ol') {
+        if (cur) flush();
+        const ck = node.classList.contains('ck') || (listCtx && listCtx.ck && tag === 'ul');
+        const depth = listCtx ? listCtx.depth + 1 : 0; let n = 0;
+        Array.from(node.children).forEach((li) => {
+          if (li.tagName.toLowerCase() !== 'li') { block(li, listCtx); return; }
+          n++;
+          const pad = '  '.repeat(Math.min(2, depth + (li.classList.contains('lv2') ? 2 : li.classList.contains('lv1') ? 1 : 0)));
+          const mark = ck ? `- [${li.dataset.done === '1' ? 'x' : ' '}] ` : tag === 'ol' ? `${n}. ` : '- ';
+          const own = []; const nested = [];
+          Array.from(li.childNodes).forEach((c) => (c.nodeType === 1 && /^(ul|ol)$/i.test(c.tagName) ? nested : own).push(c));
+          const txt = own.map(inline).join('').replace(/\n+$/, '').replace(/\n/g, ' ');
+          lines.push(pad + mark + txt.trim());
+          nested.forEach((c) => block(c, { depth: depth + 1, ck }));
+        });
+        return;
+      }
+      if (/^h[1-6]$/.test(tag)) { if (cur) flush(); lines.push('## ' + inline(node).replace(/\n/g, ' ').trim()); return; }
+      if (/^(div|p|section|article|blockquote|li|pre)$/.test(tag)) {
+        if (cur) flush();
+        const hasBlock = Array.from(node.children).some((c) => /^(div|p|ul|ol|h[1-6]|section|blockquote|pre)$/i.test(c.tagName));
+        if (hasBlock) Array.from(node.childNodes).forEach((c) => block(c, listCtx));
+        else { const txt = inline(node); pushInline(txt.endsWith('\n') ? txt.slice(0, -1) : txt); }
+        flush();
+        return;
+      }
+      pushInline(inline(node));
+    }
+    Array.from(root.childNodes).forEach((c) => block(c, null));
+    if (cur) flush();
+    return lines.join('\n').replace(/[ \t]+$/gm, '').replace(/\n{3,}/g, '\n\n').replace(/^\n+|\n+$/g, '');
+  }
+  // A formatting editor laid over a (hidden) text box; the box keeps the text with marks.
+  const RTE_TOOLS = [['bold', 'fbold', 'Bold (Ctrl+B)'], ['italic', 'fitalic', 'Italic (Ctrl+I)'], ['underline', 'funder', 'Underline (Ctrl+U)'], ['strikeThrough', 'fstrike', 'Strikethrough'], ['|'],
+    ['heading', 'fhead', 'Heading'], ['insertUnorderedList', 'flist', 'Bullet list'], ['insertOrderedList', 'fol', 'Numbered list'], ['checklist', 'fcheck', 'Checklist'], ['|'], ['removeFormat', 'fclear', 'Clear formatting']];
+  function richEditor(ta, setNative) {
+    const lab = ta.closest('label');
+    if (lab) { const d = document.createElement('div'); d.className = lab.className; while (lab.firstChild) d.appendChild(lab.firstChild); lab.replaceWith(d); }
+    const wrapEl = document.createElement('div'); wrapEl.className = 'rte-wrap';
+    wrapEl.innerHTML = `<div class="rte-bar" role="toolbar" aria-label="Formatting">${RTE_TOOLS.map((t) => t[0] === '|' ? '<span class="rte-sep"></span>' : `<button type="button" data-cmd="${t[0]}" title="${t[2]}" aria-label="${t[2]}">${svg(t[1])}</button>`).join('')}</div>
+      <div class="rte" contenteditable="true" role="textbox" aria-multiline="true" aria-label="${esc(ta.getAttribute('aria-label') || 'Text')}" data-ph="${esc(ta.getAttribute('placeholder') || 'Write here')}"></div>`;
+    ta.insertAdjacentElement('beforebegin', wrapEl);
+    ta.classList.add('rte-src');
+    const ed = $('.rte', wrapEl), bar = $('.rte-bar', wrapEl);
+    const empty = () => ed.classList.toggle('empty', !ed.textContent.trim() && !ed.querySelector('li, h3'));
+    const sync = () => { setNative(serializeRte(ed)); empty(); ta.dispatchEvent(new Event('input')); };
+    const load = (text) => { ed.innerHTML = blocksHtml(text, 'edit'); empty(); };
+    const block = () => { const sel = window.getSelection(); let n = sel && sel.anchorNode; while (n && n !== ed) { if (n.nodeType === 1 && /^(H3|LI|DIV)$/.test(n.tagName) && n.parentNode && (n.parentNode === ed || /^(UL|OL)$/.test(n.parentNode.tagName))) return n; n = n.parentNode; } return null; };
+    const inEd = () => { const sel = window.getSelection(); return sel && sel.rangeCount && ed.contains(sel.anchorNode); };
+    const paint = () => {
+      if (!inEd()) return;
+      $$('[data-cmd]', bar).forEach((b) => {
+        const c = b.dataset.cmd; let on = false;
+        try {
+          if (c === 'heading') { const bl = block(); on = !!bl && bl.tagName === 'H3'; }
+          else if (c === 'checklist') { const bl = block(); on = !!bl && bl.tagName === 'LI' && bl.parentNode.classList.contains('ck'); }
+          else if (c === 'insertUnorderedList') { const bl = block(); on = !!bl && bl.tagName === 'LI' && bl.parentNode.tagName === 'UL' && !bl.parentNode.classList.contains('ck'); }
+          else if (c !== 'removeFormat') on = document.queryCommandState(c);
+        } catch (e) { /* ignore */ }
+        b.classList.toggle('on', on);
+      });
+    };
+    const run = (c) => {
+      if (!inEd()) { ed.focus(); const r = document.createRange(); r.selectNodeContents(ed); r.collapse(false); const s2 = window.getSelection(); s2.removeAllRanges(); s2.addRange(r); }
+      try { document.execCommand('styleWithCSS', false, false); } catch (e) { /* ignore */ }
+      if (c === 'heading') { const bl = block(); document.execCommand('formatBlock', false, bl && bl.tagName === 'H3' ? 'div' : 'h3'); }
+      else if (c === 'checklist') {
+        let bl = block();
+        if (bl && bl.tagName === 'LI' && bl.parentNode.classList.contains('ck')) document.execCommand('insertUnorderedList');
+        else {
+          if (!(bl && bl.tagName === 'LI' && bl.parentNode.tagName === 'UL')) { if (bl && bl.tagName === 'LI') document.execCommand('insertOrderedList'); document.execCommand('insertUnorderedList'); }
+          bl = block(); if (bl && bl.tagName === 'LI') bl.parentNode.classList.add('ck');
+        }
+      } else if (c === 'insertUnorderedList') {
+        const bl = block();
+        if (bl && bl.tagName === 'LI' && bl.parentNode.classList.contains('ck')) bl.parentNode.classList.remove('ck');
+        else document.execCommand('insertUnorderedList');
+      } else document.execCommand(c);
+      sync(); paint();
+    };
+    $$('[data-cmd]', bar).forEach((b) => {
+      b.addEventListener('mousedown', (e) => e.preventDefault());   // keep the selection in the text
+      b.addEventListener('click', (e) => { e.preventDefault(); run(b.dataset.cmd); });
+    });
+    ed.addEventListener('input', sync);
+    ed.addEventListener('keyup', paint); ed.addEventListener('mouseup', paint);
+    ed.addEventListener('focus', () => wrapEl.classList.add('focus')); ed.addEventListener('blur', () => wrapEl.classList.remove('focus'));
+    ed.addEventListener('keydown', (e) => {
+      if (e.key === 'Tab') { const bl = block(); if (bl && bl.tagName === 'LI') { e.preventDefault(); document.execCommand(e.shiftKey ? 'outdent' : 'indent'); sync(); } }
+    });
+    // Tick boxes in a checklist (clicking one doesn't move the cursor; a new line starts unticked)
+    const inBox = (e) => { const li = e.target.closest && e.target.closest('ul.ck > li'); if (!li || !ed.contains(li)) return null; const r = li.getBoundingClientRect(); return e.clientX - r.left < 24 ? li : null; };
+    ed.addEventListener('mousedown', (e) => { if (inBox(e)) e.preventDefault(); });
+    ed.addEventListener('keydown', (e) => {
+      if (e.key !== 'Enter') return;
+      setTimeout(() => { const bl = block(); if (bl && bl.tagName === 'LI' && bl.dataset.done === '1' && bl.parentNode.classList.contains('ck') && !bl.textContent.trim()) { bl.dataset.done = '0'; sync(); } }, 0);
+    });
+    ed.addEventListener('click', (e) => {
+      const li = e.target.closest && e.target.closest('ul.ck > li');
+      if (li && ed.contains(li)) { const r = li.getBoundingClientRect(); if (e.clientX - r.left < 24) { li.dataset.done = li.dataset.done === '1' ? '0' : '1'; sync(); } }
+    });
+    // Pasted text keeps bold, lists etc. but not other styling; images are handled by the image box.
+    ed.addEventListener('paste', (e) => {
+      const cd = e.clipboardData; if (!cd) return;
+      if (Array.from(cd.files || []).some((f) => /^image\//.test(f.type))) return;
+      e.preventDefault();
+      const html = cd.getData('text/html'); const txt = cd.getData('text/plain');
+      let text = txt;
+      if (html) { const tmp = document.createElement('div'); tmp.innerHTML = html.replace(/<!--[\s\S]*?-->/g, ''); const t2 = serializeRte(tmp); if (t2.trim()) text = t2; }
+      if (!/\n/.test(text)) document.execCommand('insertText', false, text);
+      else document.execCommand('insertHTML', false, blocksHtml(text, 'edit'));
+      sync();
+    });
+    return { load, el: ed, focus: () => ed.focus() };
+  }
+  // Click a YouTube preview to play it in place.
+  document.addEventListener('click', (e) => {
+    const yt = e.target.closest && e.target.closest('.embed.yt[data-yt]');
+    if (!yt) return;
+    e.preventDefault(); e.stopPropagation();
+    yt.innerHTML = `<iframe src="https://www.youtube-nocookie.com/embed/${yt.dataset.yt}?autoplay=1&rel=0" title="YouTube video" allow="autoplay; encrypted-media; picture-in-picture; fullscreen" allowfullscreen></iframe>`;
+    yt.classList.add('playing'); yt.removeAttribute('role');
+  }, true);
+  document.addEventListener('keydown', (e) => { if ((e.key === 'Enter' || e.key === ' ') && e.target.matches && e.target.matches('.embed.yt[data-yt]:not(.playing)')) { e.preventDefault(); e.target.click(); } });
+  // Text boxes grow with what's in them, so nothing is cut off.
+  const growTa = (ta) => { if (!ta || ta.tagName !== 'TEXTAREA' || ta.classList.contains('rte-src')) return; ta.style.height = 'auto'; ta.style.height = (ta.scrollHeight + 2) + 'px'; };
+  document.addEventListener('input', (e) => growTa(e.target));
+  new MutationObserver((ms) => ms.forEach((m) => m.addedNodes.forEach((n) => { if (n.nodeType !== 1) return; if (n.tagName === 'TEXTAREA') requestAnimationFrame(() => growTa(n)); else $$('textarea', n).forEach((t) => requestAnimationFrame(() => growTa(t))); }))).observe(document.documentElement, { childList: true, subtree: true });
   const imgPaths = (v) => String(v || '').split(/\s+/).filter(Boolean);
   // Pick files with the system picker.
   function pickFiles(multiple, accept) {
@@ -231,23 +455,28 @@
       hydrate(prev);
     };
     const take = (v) => { const r = splitImages(v); NATIVE_VALUE.set.call(ta, r.text); return r.imgs; };
+    let rte = null;
     // .value = writing + image lines, so every save keeps working as before
     Object.defineProperty(ta, 'value', {
       configurable: true,
       get() { const t = raw(); if (!imgs.length) return t; const body = t.replace(/\s+$/, ''); return (body ? body + '\n' : '') + imgs.map((p) => `![image](gg:${p})`).join('\n'); },
-      set(v) { imgs = take(v); draw(); },
+      set(v) { imgs = take(v); draw(); if (rte) rte.load(raw()); },
     });
     imgs = take(raw());
     draw();
+    // Formatting toolbar for the main text fields (briefs, notes, task results).
+    if (ta.hasAttribute('data-rich')) rte = richEditor(ta, (t) => NATIVE_VALUE.set.call(ta, t));
+    if (rte) { rte.load(raw()); ta._rte = rte; }
+    const surface = rte ? rte.el : ta;
     // Image lines typed or pasted as text (e.g. copied from another brief) become thumbnails too.
     ta.addEventListener('input', () => { if (IMG_TOKEN.test(raw())) { IMG_TOKEN.lastIndex = 0; const pos = ta.selectionStart; imgs = imgs.concat(take(raw())); draw(); try { ta.setSelectionRange(pos, pos); } catch (e) { /* ignore */ } } IMG_TOKEN.lastIndex = 0; });
     const add = (paths) => { if (!paths.length) return; imgs = imgs.concat(paths); draw(); ta.dispatchEvent(new Event('input')); };
     const handle = async (files) => { try { add(await uploadImages(files)); } catch (e) { fail(e); } };
-    ta.addEventListener('paste', (e) => { const files = Array.from((e.clipboardData && e.clipboardData.files) || []); if (files.some((f) => /^image\//.test(f.type))) { e.preventDefault(); handle(files); } });
-    ta.addEventListener('dragover', (e) => { if (e.dataTransfer && Array.from(e.dataTransfer.types).includes('Files')) { e.preventDefault(); ta.classList.add('drop'); } });
-    ta.addEventListener('dragleave', () => ta.classList.remove('drop'));
-    ta.addEventListener('drop', (e) => { ta.classList.remove('drop'); const files = Array.from((e.dataTransfer && e.dataTransfer.files) || []); if (files.length) { e.preventDefault(); handle(files); } });
-    ta._imgBox = { pick: async () => handle(await pickFiles(true)) };
+    surface.addEventListener('paste', (e) => { const files = Array.from((e.clipboardData && e.clipboardData.files) || []); if (files.some((f) => /^image\//.test(f.type))) { e.preventDefault(); handle(files); } });
+    surface.addEventListener('dragover', (e) => { if (e.dataTransfer && Array.from(e.dataTransfer.types).includes('Files')) { e.preventDefault(); surface.classList.add('drop'); } });
+    surface.addEventListener('dragleave', () => surface.classList.remove('drop'));
+    surface.addEventListener('drop', (e) => { surface.classList.remove('drop'); const files = Array.from((e.dataTransfer && e.dataTransfer.files) || []); if (files.length) { e.preventDefault(); handle(files); } });
+    ta._imgBox = { pick: async () => handle(await pickFiles(true)), focus: () => (rte ? rte.focus() : ta.focus()) };
     return ta._imgBox;
   }
 
@@ -325,7 +554,12 @@
     left: '<path d="m15 18-6-6 6-6"/>', right: '<path d="m9 18 6-6-6-6"/>', sync: '<path d="M21 12a9 9 0 0 1-15.5 6.2L3 16M3 12a9 9 0 0 1 15.5-6.2L21 8M21 3v5h-5M3 21v-5h5"/>',
     up: '<path d="m18 15-6-6-6 6"/>', down: '<path d="m6 9 6 6 6-6"/>', link: '<path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/>',
     x: '<path d="M18 6 6 18M6 6l12 12"/>', bell: '<path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/>',
-    chat: '<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>', play: '<circle cx="12" cy="12" r="9"/><path d="m10 8 6 4-6 4z"/>', check: '<path d="m5 12 5 5L20 7"/>', refresh: '<path d="M21 12a9 9 0 1 1-3-6.7L21 8M21 3v5h-5"/>',
+    chat: '<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>',
+    fbold: '<path d="M6 12h9a4 4 0 0 1 0 8H6V4h8a4 4 0 0 1 0 8"/>', fitalic: '<path d="M19 4h-9M14 20H5M15 4 9 20"/>',
+    funder: '<path d="M6 4v6a6 6 0 0 0 12 0V4M4 20h16"/>', fstrike: '<path d="M16 4H9a3 3 0 0 0-2.83 4M14 12a4 4 0 0 1 0 8H6M4 12h16"/>',
+    fhead: '<path d="M6 12h12M6 20V4M18 20V4"/>', fclear: '<path d="M4 7V4h16v3M5 20h6M13 4 8 20m7-5 5 5m0-5-5 5"/>',
+    flist: '<path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/>', fol: '<path d="M10 6h11M10 12h11M10 18h11M4 6h1v4M4 10h2M6 18H4c0-1 2-2 2-3s-1-1.5-2-1"/>',
+    fcheck: '<path d="m3 17 2 2 4-4M3 7l2 2 4-4M13 6h8M13 12h8M13 18h8"/>', play: '<circle cx="12" cy="12" r="9"/><path d="m10 8 6 4-6 4z"/>', check: '<path d="m5 12 5 5L20 7"/>', refresh: '<path d="M21 12a9 9 0 1 1-3-6.7L21 8M21 3v5h-5"/>',
   };
   const svg = (k) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICON[k] || ''}</svg>`;
 
@@ -1393,7 +1627,7 @@
       }); });
       on('#tk-changes', async () => {
         const mm = modal({ title: 'Request changes', narrow: true, focus: true, body: '<label class="field"><span>What needs changing?</span><textarea id="rc-note" rows="4" data-rich></textarea><div class="ta-preview"></div></label>', foot: '<button class="btn primary" id="rc-go">Send</button>' });
-        imageBox($('#rc-note', mm.root));
+        imageBox($('#rc-note', mm.root)).focus();
         $('#rc-go', mm.root).onclick = (e2) => busy(e2.currentTarget, async () => { const note = $('#rc-note', mm.root).value.trim(); if (!note) { toast('Say what needs changing.', 'warning'); return; } await db.rpc('task_set_status', { p_task: id, p_status: 'changes', p_note: note }); mm.close(); toast('Changes requested', 'success'); await reload(); });
       });
       const ed = $('#tk-edit', b); if (ed) ed.onclick = () => { editing = true; draw().catch(fail); };
