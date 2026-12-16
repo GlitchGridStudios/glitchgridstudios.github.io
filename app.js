@@ -28,7 +28,7 @@
     user: null, me: null, workspaces: [], ws: null, access: null,
     channels: [], members: [], profiles: {}, ideas: [], votes: [], projects: [],
     tag: null, view: null, channel: 'all', ideaCol: 'pending', pipeCol: 'record', pipeTab: 'board', editsFilter: 'active', settingsTab: 'workspace',
-    finMonth: null, modalOpen: false, rt: null,
+    finMonth: null, modalOpen: false, rt: null, notifs: [], nrt: null,
     tasks: [], roles: [], memberRoles: [], taskTypes: [], taskType: 'all', taskWho: 'all', payView: 'editing',
   };
 
@@ -231,10 +231,11 @@
     return { pick: async () => handle(await pickFiles(true)) };
   }
 
-  function toast(msg, kind) {
+  function toast(msg, kind, onClick) {
     const t = document.createElement('div');
-    t.className = 'toast ' + (kind || '');
+    t.className = 'toast ' + (kind || '') + (onClick ? ' clickable' : '');
     t.textContent = msg;
+    if (onClick) t.onclick = () => { t.remove(); onClick(); };
     $('#toasts').appendChild(t);
     setTimeout(() => t.remove(), kind === 'error' ? 6000 : 3200);
   }
@@ -303,7 +304,8 @@
     pdf: '<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5M9 13h6M9 17h4"/>', trash: '<path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/>',
     left: '<path d="m15 18-6-6 6-6"/>', right: '<path d="m9 18 6-6-6-6"/>', sync: '<path d="M21 12a9 9 0 0 1-15.5 6.2L3 16M3 12a9 9 0 0 1 15.5-6.2L21 8M21 3v5h-5M3 21v-5h5"/>',
     up: '<path d="m18 15-6-6-6 6"/>', down: '<path d="m6 9 6 6 6-6"/>', link: '<path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/>',
-    x: '<path d="M18 6 6 18M6 6l12 12"/>', check: '<path d="m5 12 5 5L20 7"/>', refresh: '<path d="M21 12a9 9 0 1 1-3-6.7L21 8M21 3v5h-5"/>',
+    x: '<path d="M18 6 6 18M6 6l12 12"/>', bell: '<path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/>',
+    chat: '<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>', play: '<circle cx="12" cy="12" r="9"/><path d="m10 8 6 4-6 4z"/>', check: '<path d="m5 12 5 5L20 7"/>', refresh: '<path d="M21 12a9 9 0 1 1-3-6.7L21 8M21 3v5h-5"/>',
   };
   const svg = (k) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICON[k] || ''}</svg>`;
 
@@ -327,7 +329,13 @@
   // ------------------------------------------------------------------ boot and sign-in
   function extras() {
     // Offline shell and fast start (the data itself always comes live from Supabase).
-    if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
+    if ('serviceWorker' in navigator && location.protocol === 'https:') {
+      navigator.serviceWorker.register('sw.js').catch(() => {});
+      // A tapped push notification while GlitchGrid is already open: open what it's about.
+      navigator.serviceWorker.addEventListener('message', (e) => { if (e.data && e.data.gg === 'open-notification' && S.user) openNotification(e.data.id); });
+    }
+    document.addEventListener('click', (e) => { const b = e.target.closest && e.target.closest('[data-bell]'); if (b) openBell(); });
+    document.addEventListener('visibilitychange', () => { if (!document.hidden && S.user && S.ws) loadNotifs(); });
     // On an Android phone's browser (not inside the app), offer the Android app.
     const inApp = /source=app/.test(location.search) || window.matchMedia('(display-mode: standalone)').matches;
     if (CFG.APK_URL && /Android/i.test(navigator.userAgent) && !inApp) ['#apk-link', '#apk-link-signin'].forEach((s) => { const a = $(s); if (a) { a.href = CFG.APK_URL; a.classList.remove('hidden'); } });
@@ -360,7 +368,10 @@
       if (error) throw error;
     } catch (e) { showSignIn(friendly(e)); }
   }
-  async function signOut() { if (sb) await sb.auth.signOut(); location.reload(); }
+  async function signOut() {
+    try { const s = await pushSub(); if (s) await db.rpc('remove_push_subscription', { p_endpoint: s.endpoint }); } catch (e) { console.warn(e); }   // this device stops getting their pushes
+    if (sb) await sb.auth.signOut(); location.reload();
+  }
 
   async function afterSignIn() {
     $('#signin').classList.add('hidden');
@@ -375,6 +386,9 @@
       $('#app').classList.remove('hidden');
       const saved = localStorage.getItem('gg.ws');
       await openWorkspace((S.workspaces.find((w) => w.id === saved) || S.workspaces[0]).id);
+      await loadNotifs(); subscribeNotifs(); refreshPush();
+      const q = new URLSearchParams(location.search), nid = q.get('n');
+      if (nid) { q.delete('n'); history.replaceState(null, '', location.pathname + (q.toString() ? '?' + q : '')); openNotification(nid); }
     } catch (e) { showSignIn(friendly(e)); }
   }
   function noWorkspace() {
@@ -473,7 +487,7 @@
   }
   function go(view) { S.view = view; localStorage.setItem('gg.view', view); renderNav(); render(); window.scrollTo(0, 0); }
 
-  function topbar(title, right) { return `<div class="topbar"><h1>${esc(title)}</h1>${right || ''}</div>`; }
+  function topbar(title, right) { return `<div class="topbar"><h1>${esc(title)}</h1>${right || ''}${bellBtn('m-only')}</div>`; }
   function chanBar(withAll) {
     const list = (withAll === false ? [] : [{ id: 'all', name: 'All', color: null }]).concat(S.channels);
     if (S.channels.length < 2 && withAll !== false) return '';
@@ -488,6 +502,194 @@
     if (!S.view) { main.innerHTML = topbar(S.ws.name) + '<div class="empty">There is nothing here for your role yet.</div>'; return; }
     const fn = { ideation: viewIdeation, pipeline: viewPipeline, editing: viewEditing, myedits: viewMyEdits, mytasks: viewMyTasks, tasks: viewTasks, schedule: viewSchedule, payments: viewPayments, archive: viewArchive, finoggin: viewFinoggin, settings: viewSettings }[S.view];
     try { Promise.resolve(fn(main)).catch(fail); } catch (e) { fail(e); }
+  }
+
+  // ------------------------------------------------------------------ notifications
+  // The bell (opening it marks everything read), push on this device, and each person's settings.
+  const NOTIF_KINDS = [
+    ['assigned', 'Work given to me', 'A new task, or an edit that\'s ready for me'],
+    ['review', 'Waiting for my review', 'Ideas to approve, and edits or tasks to check'],
+    ['changes', 'Changes asked for', 'Adjustments or changes on my work'],
+    ['approved', 'My work approved', 'Edits and tasks signed off, and my ideas sent to the pipeline'],
+    ['comments', 'Comments', 'Comments and feedback on things I\'m part of'],
+    ['live', 'Videos going live', 'Videos I edited or worked on going live'],
+    ['automation', 'Automation messages', 'Messages from automations sent to me'],
+  ];
+  const NOTIF_ICON = { assigned: 'mytasks', review: 'editing', changes: 'edit', approved: 'check', comments: 'chat', live: 'play', automation: 'bolt', test: 'bell' };
+  const pushSupported = () => !TEST && !!CFG.SUPABASE_URL && 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
+  const unreadCount = () => S.notifs.filter((n) => !n.read_at).length;
+  function bellBtn(cls) {
+    const n = unreadCount();
+    return `<button class="bellbtn ${cls || ''}" data-bell aria-label="${n ? `Notifications, ${n} new` : 'Notifications'}">${svg('bell')}<span class="bell-n ${n ? '' : 'hidden'}">${n > 99 ? '99+' : n}</span></button>`;
+  }
+  function paintBell() {
+    const n = unreadCount();
+    $$('.bell-n').forEach((x) => { x.textContent = n > 99 ? '99+' : String(n); x.classList.toggle('hidden', !n); });
+    $$('[data-bell]').forEach((b) => b.setAttribute('aria-label', n ? `Notifications, ${n} new` : 'Notifications'));
+    try { if (navigator.setAppBadge) { if (n) navigator.setAppBadge(n); else navigator.clearAppBadge(); } } catch (e) { /* not supported */ }
+  }
+  async function loadNotifs() {
+    try { S.notifs = await db.list('notifications', { eq: { user_id: uid() }, order: [['created_at', false]], limit: 60 }); }
+    catch (e) { console.warn('notifications', e); }
+    paintBell();
+    const list = $('#notif-list'); if (list) drawNotifList(list);
+  }
+  function subscribeNotifs() {
+    if (!sb) return;
+    try {
+      if (S.nrt) sb.removeChannel(S.nrt);
+      S.nrt = sb.channel('notif-' + uid())
+        .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'notifications', filter: 'user_id=eq.' + uid() }, (ev) => {
+          const n = ev.new; if (!n || S.notifs.some((x) => x.id === n.id)) return;
+          S.notifs.unshift(n);
+          const list = $('#notif-list');
+          if (list) { (list._fresh = list._fresh || new Set()).add(n.id); drawNotifList(list); markRead([n.id]); }
+          else toast(n.title + (n.body ? ' · ' + n.body : ''), '', () => openNotification(n));
+          paintBell();
+        })
+        .subscribe();
+    } catch (e) { console.warn('live notifications unavailable', e); }
+  }
+  async function markRead(ids) {
+    const todo = S.notifs.filter((n) => !n.read_at && (!ids || ids.includes(n.id)));
+    if (!todo.length) return;
+    const now = new Date().toISOString();
+    todo.forEach((n) => { n.read_at = now; });
+    paintBell();
+    try { await db.rpc('mark_notifications_read', ids ? { p_ids: ids } : {}); } catch (e) { console.warn(e); }
+  }
+  const wsName = (id) => (S.workspaces.find((w) => w.id === id) || {}).name || '';
+  function drawNotifList(list) {
+    const fresh = list._fresh || new Set();
+    if (!S.notifs.length) { list.innerHTML = `<div class="notif-empty">${svg('bell')}<div>You're all caught up.</div><div class="faint small">New notifications show up here.</div></div>`; return; }
+    const multi = S.workspaces.length > 1;
+    const todayStr = new Date().toDateString();
+    const item = (n) => `<button class="notif ${fresh.has(n.id) ? 'new' : ''}" data-nid="${esc(n.id)}">
+        <span class="ni k-${esc(n.kind)}">${svg(NOTIF_ICON[n.kind] || 'bell')}</span>
+        <span class="nt"><b>${esc(n.title)}</b>${n.body ? `<span class="nb">${esc(n.body)}</span>` : ''}
+        <span class="nm">${esc(fmtWhen(n.created_at))}${multi && n.workspace_id && n.workspace_id !== (S.ws && S.ws.id) ? ' · ' + esc(wsName(n.workspace_id)) : ''}</span></span></button>`;
+    const now = S.notifs.filter((n) => new Date(n.created_at).toDateString() === todayStr);
+    const older = S.notifs.filter((n) => new Date(n.created_at).toDateString() !== todayStr);
+    list.innerHTML = (now.length ? `<div class="notif-h">Today</div>${now.map(item).join('')}` : '')
+      + (older.length ? `<div class="notif-h">Earlier</div>${older.map(item).join('')}` : '');
+    $$('[data-nid]', list).forEach((b) => { b.onclick = () => openNotification(S.notifs.find((n) => n.id === b.dataset.nid)); });
+  }
+  function openBell() {
+    if ($('#notif-list')) return;
+    const fresh = new Set(S.notifs.filter((n) => !n.read_at).map((n) => n.id));
+    const m = modal({ title: 'Notifications', narrow: true, body: '<div id="notif-push"></div><div id="notif-list" class="notif-list"></div>',
+      foot: `<button class="btn small ghost" id="nf-clear">Clear all</button><span class="grow"></span><button class="btn small" id="nf-set">${svg('settings')}<span>Settings</span></button>` });
+    m.root.classList.add('notif-overlay');
+    const list = $('#notif-list', m.body);
+    list._fresh = fresh;
+    drawNotifList(list);
+    drawPushNudge($('#notif-push', m.body));
+    markRead();   // opening the bell marks everything as read
+    $('#nf-set', m.root).onclick = () => { m.close(); notifSettings(); };
+    $('#nf-clear', m.root).onclick = async () => {
+      try { await db.rpc('clear_notifications'); S.notifs = S.notifs.filter((n) => !n.read_at); drawNotifList(list); } catch (e) { fail(e); }
+    };
+  }
+  async function openNotification(n) {
+    if (typeof n === 'string') {
+      n = S.notifs.find((x) => x.id === n) || (await db.list('notifications', { eq: { id: n } }).catch(() => []))[0];
+    }
+    if (!n) return;
+    markRead([n.id]);
+    $$('.overlay').forEach((o) => o.remove()); S.modalOpen = false;
+    try {
+      if (n.workspace_id && S.ws && n.workspace_id !== S.ws.id && S.workspaces.some((w) => w.id === n.workspace_id)) await openWorkspace(n.workspace_id);
+      else if (n.task_id || n.project_id || n.idea_id) await loadWork();
+      if (n.task_id && (S.tasks || []).some((t) => t.id === n.task_id)) return openTask(n.task_id);
+      if (n.project_id && S.projects.some((p) => p.id === n.project_id)) return openProject(n.project_id);
+      if (n.idea_id && S.ideas.some((i) => i.id === n.idea_id)) { if (S.view !== 'ideation' && visibleViews().some((v) => v.id === 'ideation')) go('ideation'); return openIdea(n.idea_id); }
+      if (n.task_id || n.project_id || n.idea_id) toast('That isn\'t available any more.', 'warning');
+      renderNav(); render();
+    } catch (e) { fail(e); }
+  }
+
+  // Push on this device
+  const b64u = (s) => { const b = atob((s + '='.repeat((4 - s.length % 4) % 4)).replace(/-/g, '+').replace(/_/g, '/')); return Uint8Array.from(b, (c) => c.charCodeAt(0)); };
+  function deviceName() {
+    const u = navigator.userAgent;
+    const os = /Android/i.test(u) ? 'Android' : /iPhone|iPad/i.test(u) ? 'iPhone' : /Windows/i.test(u) ? 'Windows' : /Mac/i.test(u) ? 'Mac' : /Linux/i.test(u) ? 'Linux' : 'Device';
+    const app = /source=app/.test(location.search) || window.matchMedia('(display-mode: standalone)').matches;
+    const br = /Edg\//.test(u) ? 'Edge' : /Chrome\//.test(u) ? 'Chrome' : /Firefox\//.test(u) ? 'Firefox' : /Safari\//.test(u) ? 'Safari' : '';
+    return app ? os + ' app' : os + (br ? ' · ' + br : '');
+  }
+  async function pushSub() {
+    if (!pushSupported()) return null;
+    const reg = await navigator.serviceWorker.getRegistration();
+    return reg ? reg.pushManager.getSubscription() : null;
+  }
+  async function savePushSub(sub) {
+    const j = sub.toJSON();
+    await db.rpc('save_push_subscription', { p_endpoint: j.endpoint, p_p256dh: j.keys.p256dh, p_auth: j.keys.auth, p_device: deviceName() });
+  }
+  async function enablePush() {
+    if (!pushSupported()) throw new Error('This browser can\'t show push notifications. The bell still works.');
+    const perm = await Notification.requestPermission();
+    if (perm !== 'granted') throw new Error(perm === 'denied' ? 'Notifications are blocked for GlitchGrid. Allow them in your browser or phone settings, then try again.' : 'Notifications weren\'t turned on.');
+    const reg = await navigator.serviceWorker.ready;
+    let sub = await reg.pushManager.getSubscription();
+    if (!sub) {
+      const key = await db.rpc('push_public_key');
+      if (!key) throw new Error('Push isn\'t set up on the server yet.');
+      sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64u(key) });
+    }
+    await savePushSub(sub);
+    localStorage.removeItem('gg.pushNudge');
+  }
+  async function disablePush() {
+    const sub = await pushSub();
+    if (sub) { await db.rpc('remove_push_subscription', { p_endpoint: sub.endpoint }).catch(() => {}); await sub.unsubscribe(); }
+  }
+  async function refreshPush() {   // keeps this device linked to whoever is signed in
+    try { if (pushSupported() && Notification.permission === 'granted') { const s = await pushSub(); if (s) await savePushSub(s); } } catch (e) { console.warn('push', e); }
+  }
+  function drawPushNudge(box) {
+    if (!box) return;
+    box.innerHTML = '';
+    if (!pushSupported() || Notification.permission !== 'default' || localStorage.getItem('gg.pushNudge') === 'no') return;
+    box.innerHTML = `<div class="push-nudge"><span>Get these on this device too, even when GlitchGrid is closed.</span><span class="pn-btns"><button class="btn small ghost" id="np-no">Not now</button><button class="btn small primary" id="np-on">Turn on</button></span></div>`;
+    $('#np-on', box).onclick = (e) => busy(e.currentTarget, async () => { await enablePush(); toast('Push notifications are on for this device', 'success'); box.innerHTML = ''; });
+    $('#np-no', box).onclick = () => { localStorage.setItem('gg.pushNudge', 'no'); box.innerHTML = ''; };
+  }
+  async function drawPushRow(box) {
+    let state = 'unsupported';
+    if (pushSupported()) state = Notification.permission === 'denied' ? 'blocked' : (Notification.permission === 'granted' && (await pushSub().catch(() => null)) ? 'on' : 'off');
+    const txt = {
+      on: `Push is on for this device (${esc(deviceName())}).`,
+      off: 'Push is off for this device.',
+      blocked: 'Notifications are blocked for GlitchGrid on this device. Allow them in your browser or phone settings.',
+      unsupported: 'This browser can\'t show push notifications, but the bell still works.',
+    }[state];
+    box.innerHTML = `<div class="ns-pushbox"><div class="ns-pt">${svg('bell')}<span>${txt}</span></div><div class="ns-pb">
+      ${state === 'off' ? '<button class="btn small primary" id="ns-on">Turn on</button>' : ''}${state === 'on' ? '<button class="btn small ghost" id="ns-off">Turn off</button>' : ''}
+      <button class="btn small" id="ns-test">Send a test</button></div></div>`;
+    const on = $('#ns-on', box); if (on) on.onclick = (e) => busy(e.currentTarget, async () => { await enablePush(); toast('Push notifications are on for this device', 'success'); drawPushRow(box); });
+    const off = $('#ns-off', box); if (off) off.onclick = (e) => busy(e.currentTarget, async () => { await disablePush(); toast('Push is off for this device'); drawPushRow(box); });
+    $('#ns-test', box).onclick = (e) => busy(e.currentTarget, async () => { await db.rpc('send_test_notification'); toast('Test sent. It should appear in a few seconds.', 'success'); });
+  }
+  async function notifSettings() {
+    let prefs = {};
+    try { const r = await db.list('notification_prefs', { eq: { user_id: uid() } }); prefs = (r[0] && r[0].prefs) || {}; } catch (e) { console.warn(e); }
+    const m = modal({ title: 'Notification settings', body: '', foot: '<button class="btn" data-c>Cancel</button><button class="btn primary" id="ns-save">Save</button>' });
+    m.body.innerHTML = `<div id="ns-push"></div>
+      <div class="ns-list">${NOTIF_KINDS.map(([k, l, d]) => `<div class="ns-row"><div class="ns-l"><b>${esc(l)}</b><span class="faint small">${esc(d)}</span></div>
+        <select data-np="${k}" aria-label="${esc(l)}">${sel([['all', 'Bell and push'], ['bell', 'Bell only'], ['off', 'Off']], prefs[k] || 'all')}</select></div>`).join('')}</div>
+      <p class="faint small" style="margin:12px 0 0">These settings are just for you and apply in every workspace. Push goes to each device where you've turned it on. Your own actions never notify you.</p>`;
+    drawPushRow($('#ns-push', m.body));
+    $('[data-c]', m.root).onclick = m.close;
+    $('#ns-save', m.root).onclick = (e) => busy(e.currentTarget, async () => {
+      const p = {};
+      $$('[data-np]', m.body).forEach((x) => { if (x.value !== 'all') p[x.dataset.np] = x.value; });
+      const at = new Date().toISOString();
+      const ex = await db.list('notification_prefs', { eq: { user_id: uid() } });
+      if (ex.length) await db.update('notification_prefs', { user_id: uid() }, { prefs: p, updated_at: at });
+      else await db.insert('notification_prefs', { user_id: uid(), prefs: p, updated_at: at });
+      toast('Notification settings saved', 'success'); m.close();
+    });
   }
 
   // ------------------------------------------------------------------ modal
@@ -1901,7 +2103,24 @@
   const CUSTOM_TRIGGERS = [['stage', 'An item moves to a stage'], ['created', 'An item is added'], ['task_review', 'A task is submitted for review'], ['task_done', 'A task is done']];
   const TRIGGERS = VIDEO_TRIGGERS.concat([['created', ''], ['stage', '']]);
   const triggers = () => isCustom() ? CUSTOM_TRIGGERS : VIDEO_TRIGGERS;
-  const ACTIONS = [['create_task', 'Create a task'], ['notify', 'Send a Discord alert'], ['move_stage', 'Move it to a stage']];
+  const ACTIONS = [['create_task', 'Create a task'], ['notify', 'Notify someone'], ['move_stage', 'Move it to a stage']];
+  const DISCORD_WS = 'a0000000-0000-4000-8000-000000000001';   // the workspace whose alerts go to Discord
+  const notifyDiscord = (x) => x.discord != null ? !!x.discord : !x.to;   // old steps were Discord-only
+  function notifyWho() {
+    const people = Array.from(new Set(S.members.map((x) => x.user_id).concat((S.memberRoles || []).map((x) => x.user_id))));
+    return (isCustom() ? [] : [['editor', 'The video\'s editor']])
+      .concat([['assignee', 'The task\'s person'], ['managers', 'People who manage tasks'], ['admins', 'Workspace admins']])
+      .concat((S.roles || []).map((r) => ['role:' + r.id, 'Everyone in the ' + r.name + ' role']))
+      .concat(people.map((u) => ['user:' + u, name(u)]));
+  }
+  function describeNotify(x) {
+    const opts = notifyWho();
+    const who = (x.to || []).map((v) => { const o = opts.find((y) => y[0] === v); return o ? o[1].replace(/^The /, 'the ').replace(/^Everyone/, 'everyone').replace(/^People/, 'people').replace(/^Workspace/, 'workspace') : null; }).filter(Boolean);
+    const parts = [];
+    if (who.length) parts.push('notify ' + (who.length > 2 ? who.slice(0, -1).join(', ') + ' and ' + who[who.length - 1] : who.join(' and ')));
+    if (notifyDiscord(x)) parts.push(who.length ? 'post to Discord' : 'send a Discord alert');
+    return parts.join(' and ') || 'notify no one yet';
+  }
   const stageOpts = () => [['@done', isCustom() ? 'Any finished stage' : 'Completed (ready to schedule)']].concat(stages().filter((s) => !stageOff(s)).map((s) => [s, stLabel(s)]));
   function describeAutomation(a) {
     const tg = a.trigger || {};
@@ -1910,7 +2129,7 @@
     if (['task_review', 'task_done'].includes(tg.type) && tg.task_type_id) when = when.replace('A task', 'A ' + taskType(tg.task_type_id).name + ' task');
     const only = [tg.format && tg.format !== 'any' ? (isCustom() ? tg.format : tg.format + ' videos') : '', tg.channel_id ? chan(tg.channel_id).name : ''].filter(Boolean).join(', ');
     const then = (a.actions || []).map((x) => x.type === 'create_task' ? `create a ${taskType(x.task_type_id).name} task${x.assignee ? ' for ' + name(x.assignee) : (taskType(x.task_type_id).role_id ? ' for the ' + ((roleById(taskType(x.task_type_id).role_id) || {}).name || 'role') : '')}${x.due_days ? ', due in ' + x.due_days + ' day' + (x.due_days == 1 ? '' : 's') : ''}`
-      : x.type === 'notify' ? 'send a Discord alert' : x.type === 'move_stage' ? 'move it to ' + (x.stage === '@done' ? 'Completed' : stLabel(x.stage)) : x.type).join(', then ');
+      : x.type === 'notify' ? describeNotify(x) : x.type === 'move_stage' ? 'move it to ' + (x.stage === '@done' ? 'Completed' : stLabel(x.stage)) : x.type).join(', then ');
     return `<b>When</b> ${esc(when)}${only ? ` <span class="faint">(${esc(only)})</span>` : ''} <b>→</b> ${esc(then || 'nothing yet')}`;
   }
   async function settingsRoles(box) {
@@ -2000,7 +2219,10 @@
             ${x.type === 'create_task' ? `<div class="row2"><label class="field"><span>Give it to</span><select data-aw="${i}">${sel([['', taskType(x.task_type_id).role_id ? 'Someone in the ' + ((roleById(taskType(x.task_type_id).role_id) || {}).name || 'role') + ' role' : 'No one (pick later)']].concat(people.map((u) => [u, name(u)])), x.assignee || '')}</select></label>
               <label class="field"><span>Due</span><select data-ad="${i}">${sel([['', 'No due date'], ['0', 'The same day'], ['1', 'Next day'], ['2', 'In 2 days'], ['3', 'In 3 days'], ['5', 'In 5 days'], ['7', 'In a week']], x.due_days == null ? '' : String(x.due_days))}</select></label></div>
               <div class="faint small" style="margin:-6px 0 8px">Only one task of this type is made per video. With a role, it goes to whoever in that role has the fewest open tasks.</div>` : ''}
-            ${x.type === 'notify' ? `<label class="field"><span>Message</span><input type="text" data-am="${i}" value="${esc(x.message || '')}" placeholder="e.g. Time to make the thumbnail"></label><div class="faint small" style="margin:-6px 0 8px">Posted to your Discord alerts channel with the video's code and title.</div>` : ''}
+            ${x.type === 'notify' ? `<label class="field"><span>Message</span><input type="text" data-am="${i}" value="${esc(x.message || '')}" placeholder="e.g. Time to make the thumbnail"></label>
+              <div class="field"><span>Send it to</span><div class="who-picks">${notifyWho().map(([v, l]) => `<label class="check"><input type="checkbox" data-anw="${i}" value="${esc(v)}" ${(x.to || []).includes(v) ? 'checked' : ''}><span>${esc(l)}</span></label>`).join('')}</div></div>
+              ${S.ws.id === DISCORD_WS ? `<label class="check" style="margin:2px 0 10px"><input type="checkbox" data-adc="${i}" ${notifyDiscord(x) ? 'checked' : ''}><span>Also post it to the Discord alerts channel</span></label>` : ''}
+              <div class="faint small" style="margin:-2px 0 8px">They get it in the bell, and as a push if they've turned that on, with the ${esc(itemWord().toLowerCase())}'s code and title.</div>` : ''}
             ${a.actions.length > 1 ? `<button class="btn small ghost danger" data-ax="${i}">Remove this step</button>` : ''}</div>`).join('')}
           <button class="btn small" id="au-more">${svg('plus')}<span>Add another step</span></button></div>
         <div class="faint small">Preview: ${describeAutomation(a)}</div>`;
@@ -2012,13 +2234,17 @@
         a.actions = a.actions.map((x, i) => {
           const y = { type: $(`[data-at="${i}"]`, m.body).value };
           if (y.type === 'create_task') { const t1 = $(`[data-att="${i}"]`, m.body); y.task_type_id = t1 ? t1.value : (types[0] && types[0].id); const w = $(`[data-aw="${i}"]`, m.body); if (w && w.value) y.assignee = w.value; const d = $(`[data-ad="${i}"]`, m.body); if (d && d.value !== '') y.due_days = Number(d.value); }
-          if (y.type === 'notify') { const mm = $(`[data-am="${i}"]`, m.body); y.message = mm ? mm.value : ''; }
+          if (y.type === 'notify') {
+            const mm = $(`[data-am="${i}"]`, m.body); y.message = mm ? mm.value : '';
+            y.to = $$(`[data-anw="${i}"]`, m.body).filter((c) => c.checked).map((c) => c.value);
+            const dc = $(`[data-adc="${i}"]`, m.body); y.discord = dc ? dc.checked : false;
+          }
           if (y.type === 'move_stage') { const s2 = $(`[data-ast="${i}"]`, m.body); y.stage = s2 ? s2.value : 'Ready to Upload'; }
           return y;
         });
       };
-      $$('select', m.body).forEach((x) => { x.onchange = () => { grab(); draw(); }; });
-      $('#au-more', m.body).onclick = () => { grab(); a.actions.push({ type: 'notify', message: '' }); draw(); };
+      $$('select, input[type=checkbox]', m.body).forEach((x) => { x.onchange = () => { grab(); draw(); }; });
+      $('#au-more', m.body).onclick = () => { grab(); a.actions.push({ type: 'notify', message: '', to: [], discord: false }); draw(); };
       $$('[data-ax]', m.body).forEach((x) => { x.onclick = () => { grab(); a.actions.splice(+x.dataset.ax, 1); draw(); }; });
       m.grab = grab;
     };
@@ -2028,6 +2254,7 @@
       m.grab();
       if (!a.name.trim()) a.name = 'Automation';
       if (a.actions.some((x) => x.type === 'create_task' && !x.task_type_id)) { toast('Pick a task type.', 'warning'); return; }
+      if (a.actions.some((x) => x.type === 'notify' && !(x.to || []).length && !x.discord)) { toast('Pick who gets the notification.', 'warning'); return; }
       const row = { name: a.name.trim(), enabled: a.enabled !== false, trigger: a.trigger, actions: a.actions };
       if (a.id) await db.update('automations', { id: a.id }, row); else await db.insert('automations', Object.assign({ workspace_id: S.ws.id }, row));
       toast('Automation saved', 'success'); m.close();
