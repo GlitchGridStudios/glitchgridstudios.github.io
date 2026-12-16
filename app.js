@@ -11,7 +11,7 @@
   const VIDEO_STAGES = ['Ready to Record', 'Awaiting Footage', 'Ready to Edit', 'Editing', 'QC', 'Revisions', 'Awaiting Shorts', 'Ready to Upload', 'Scheduled', 'Completed'];
   const VIDEO_DONE = ['Ready to Upload', 'Scheduled', 'Completed'];   // the Completed group: ready to schedule, scheduled, live
   const PRE_EDIT = ['Ready to Record', 'Awaiting Footage'];
-  const IDEA_COLS = [['new', 'New ideas'], ['pending', 'Pending approval'], ['prep', 'Preparation'], ['ready', 'Ready']];
+  const IDEA_COLS = [['new', 'New ideas'], ['pending', 'Pending approval'], ['prep', 'Preparation']];   // ready ideas go straight to the pipeline
   const STATUS_LABEL = { none: 'No approval', pending: 'Pending approval', single: 'Single approved', double: 'Double approved', feedback: 'Feedback provided' };
   const EDIT_LABEL = { not_started: 'Not started', in_progress: 'In progress', pending_review: 'Pending review', adjustments: 'Adjustments', complete: 'Complete' };
   const ROLE_LABEL = { owner: 'Owner', admin: 'Admin', production_manager: 'Production manager', editor: 'Editor', contributor: 'Contributor', member: 'Member' };
@@ -1884,7 +1884,7 @@
         <td>${r.pdf_path || r.details ? `<button class="btn small" data-pdf="${r.id}">${svg('pdf')}<span>PDF</span></button>` : ''}${r.drive_url ? ` <a class="small" href="${esc(r.drive_url)}" target="_blank" rel="noopener" data-stop>Drive</a>` : ''}</td>
         <td class="small muted">${esc(r.notes || '')}</td></tr>`).join('') || '<tr><td colspan="8" class="faint">No payments yet.</td></tr>'}</tbody></table></div>`;
     if (edit) $$('[data-pay]', box).forEach((tr) => { tr.onclick = (e) => { if (e.target.closest('[data-pdf],[data-stop]')) return; editPayment(rows.find((r) => r.id === tr.dataset.pay)); }; });
-    $$('[data-pdf]', box).forEach((b) => { b.onclick = (e) => busy(e.currentTarget, () => openPaymentPdf(rows.find((r) => r.id === b.dataset.pdf))); });
+    $$('[data-pdf]', box).forEach((b) => { b.onclick = (e) => { e.stopPropagation(); return busy(e.currentTarget, () => openPaymentPdf(rows.find((r) => r.id === b.dataset.pdf))); }; });
     $$('[data-ready]', box).forEach((c) => { c.onchange = async () => { try { await db.update('projects', { id: c.dataset.ready }, { ready_in_acc: c.checked }); render(); } catch (e) { fail(e); c.checked = !c.checked; } }; });
     $$('[data-due]', box).forEach((inp) => { inp.onchange = async () => { try { await db.update('projects', { id: inp.dataset.due }, { amount_due: inp.value === '' ? null : Number(inp.value) }); toast('Amount saved', 'success'); render(); } catch (e) { fail(e); } }; });
     $$('[data-final]', box).forEach((b) => { b.onclick = () => finalisePayment(b.dataset.final, unpaid.filter((p) => payM(p) === b.dataset.final), due); });
@@ -1926,7 +1926,7 @@
       ${rows.map((r) => `<tr data-pay="${r.id}" style="${edit ? 'cursor:pointer' : ''}"><td><b>${esc(r.period)}</b></td><td>${r.payee ? esc(name(r.payee)) : '—'}</td><td class="num">${esc(r.project_count ?? '')}</td><td class="num">${money(r.gbp_amount)}</td><td>${esc(fmtDate(r.paid_on))}</td><td class="small">${esc(r.reference || '')}</td>
         <td>${r.pdf_path || r.details ? `<button class="btn small" data-pdf="${r.id}">${svg('pdf')}<span>PDF</span></button>` : ''}${r.drive_url ? ` <a class="small" href="${esc(r.drive_url)}" target="_blank" rel="noopener" data-stop>Drive</a>` : ''}</td></tr>`).join('') || '<tr><td colspan="7" class="faint">No payments yet.</td></tr>'}</tbody></table></div>`;
     if (edit) $$('[data-pay]', box).forEach((tr) => { tr.onclick = (e) => { if (e.target.closest('[data-pdf],[data-stop]')) return; editPayment(rows.find((r) => r.id === tr.dataset.pay)); }; });
-    $$('[data-pdf]', box).forEach((b) => { b.onclick = (e) => busy(e.currentTarget, () => openPaymentPdf(Object.assign({ task_type: tt.name }, rows.find((r) => r.id === b.dataset.pdf)))); });
+    $$('[data-pdf]', box).forEach((b) => { b.onclick = (e) => { e.stopPropagation(); return busy(e.currentTarget, () => openPaymentPdf(Object.assign({ task_type: tt.name }, rows.find((r) => r.id === b.dataset.pdf)))); }; });
     $$('[data-tdue]', box).forEach((inp) => { inp.onchange = async () => { try { await db.update('tasks', { id: inp.dataset.tdue }, { amount: inp.value === '' ? null : Number(inp.value) }); toast('Amount saved', 'success'); render(); } catch (e) { fail(e); } }; });
     $$('[data-tpm]', box).forEach((sl) => { sl.onchange = async () => { try { await db.update('tasks', { id: sl.dataset.tpm }, { pay_month: sl.value || null }); toast('Moved', 'success'); render(); } catch (e) { fail(e); } }; });
     $$('[data-tfin]', box).forEach((b) => { b.onclick = () => {
@@ -1995,6 +1995,18 @@
   }
   const scripts = {};
   const loadScript = (src) => scripts[src] || (scripts[src] = new Promise((res, rej) => { const s = document.createElement('script'); s.src = src; s.onload = res; s.onerror = () => { delete scripts[src]; rej(new Error('Couldn\'t load the PDF maker. Check your connection.')); }; document.head.appendChild(s); }));
+  const MAIN_WS = 'a0000000-0000-4000-8000-000000000001';   // GlitchGrid Studios: its PDFs carry the logo
+  const imgCache = {};
+  async function imageData(src) {
+    if (imgCache[src]) return imgCache[src];
+    try {
+      const blob = await (await fetch(src)).blob();
+      const data = await new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(r.result); r.onerror = rej; r.readAsDataURL(blob); });
+      const dim = await new Promise((res) => { const im = new Image(); im.onload = () => res({ w: im.naturalWidth, h: im.naturalHeight }); im.onerror = () => res({ w: 900, h: 147 }); im.src = data; });
+      imgCache[src] = { data, w: dim.w, h: dim.h };
+      return imgCache[src];
+    } catch (e) { console.warn('image', e); return null; }
+  }
   async function paymentPdf(pay) {
     await loadScript('vendor/jspdf.umd.min.js');
     await loadScript('vendor/jspdf.plugin.autotable.min.js');
@@ -2003,17 +2015,19 @@
     const clean = (t) => String(t == null ? '' : t).replace(/[^\x20-\x7E\xA0-\xFF\n]/g, '').replace(/\s+$/, '');
     const W = doc.internal.pageSize.getWidth();
     const gbp = (n) => '£' + Number(n || 0).toFixed(2);
-    const dmy = (d) => d ? new Date(d + 'T12:00:00').toLocaleDateString('en-GB') : '';
-    doc.setFillColor(47, 41, 64); doc.rect(0, 0, W, 92, 'F');
-    doc.setTextColor(255, 255, 255); doc.setFont('helvetica', 'bold'); doc.setFontSize(20);
-    doc.text(clean(S.ws.name || 'GlitchGrid Studios'), 36, 44);
-    doc.setFont('helvetica', 'normal'); doc.setFontSize(11); doc.setTextColor(201, 194, 255);
+    const dmy = (d) => d ? new Date(String(d).slice(0, 10) + 'T12:00:00').toLocaleDateString('en-GB') : '';
+    // Header: the GlitchGrid logo (main workspace) or the workspace name, then what it is and the total.
     const kind = pay.task_type_id ? (pay.task_type || taskType(pay.task_type_id).name) + ' payment' : 'Editor payment';
-    doc.text(`${clean(kind)}${pay.payee ? ' · ' + clean(name(pay.payee)) : ''} · ${clean(pay.period)}${pay.month ? ' (' + monthName(pay.month) + ')' : ''}`, 36, 66);
-    doc.setFont('helvetica', 'bold'); doc.setFontSize(22); doc.setTextColor(255, 255, 255);
+    const logo = S.ws.id === MAIN_WS ? await imageData('icons/brand-black.png') : null;
+    if (logo) doc.addImage(logo.data, 'PNG', 36, 30, 168, 168 * logo.h / logo.w);
+    else { doc.setTextColor(17, 17, 17); doc.setFont('helvetica', 'bold'); doc.setFontSize(20); doc.text(clean(S.ws.name || 'GlitchGrid Studios'), 36, 52); }
+    doc.setFont('helvetica', 'normal'); doc.setFontSize(10.5); doc.setTextColor(90, 90, 100);
+    doc.text(`${clean(kind)}${pay.payee ? ' · ' + clean(name(pay.payee)) : ''} · ${clean(pay.period)}${pay.month ? ' (' + monthName(pay.month) + ')' : ''}`, 36, 78);
+    doc.setFont('helvetica', 'bold'); doc.setFontSize(22); doc.setTextColor(17, 17, 17);
     doc.text(gbp(pay.gbp_amount != null ? pay.gbp_amount : pay.invoice_total), W - 36, 52, { align: 'right' });
-    doc.setFontSize(9); doc.setFont('helvetica', 'normal'); doc.setTextColor(201, 194, 255);
+    doc.setFontSize(8.5); doc.setFont('helvetica', 'normal'); doc.setTextColor(110, 110, 120);
     doc.text('TOTAL PAID · GBP', W - 36, 68, { align: 'right' });
+    doc.setDrawColor(17, 17, 17); doc.setLineWidth(1.2); doc.line(36, 96, W - 36, 96);
     const info = [['Payment date', dmy(pay.paid_on)], ['Payment reference', clean(pay.reference || '—')], ['Videos', String(pay.project_count ?? (pay.details || []).length)], ['Status', clean(pay.status || 'Completed')]];
     doc.setTextColor(40, 40, 48);
     info.forEach(([k, v], i) => {
@@ -2027,8 +2041,8 @@
       doc.autoTable({ startY: 166, margin: { left: 36, right: 36 }, head: [['Code', 'Video', 'Done', 'Due']], body: body2.length ? body2 : [['', 'Nothing recorded.', '', '']],
         foot: [['', 'Total', '', gbp(pay.gbp_amount)]],
         styles: { font: 'helvetica', fontSize: 9, cellPadding: 6, textColor: [30, 30, 38], lineColor: [222, 220, 230], lineWidth: 0.5 },
-        headStyles: { fillColor: [47, 41, 64], textColor: 255, fontStyle: 'bold' }, footStyles: { fillColor: [236, 233, 248], textColor: [30, 30, 38], fontStyle: 'bold' },
-        alternateRowStyles: { fillColor: [246, 245, 250] }, columnStyles: { 0: { cellWidth: 60 }, 2: { cellWidth: 80 }, 3: { halign: 'right', cellWidth: 70 } } });
+        headStyles: { fillColor: [17, 17, 17], textColor: 255, fontStyle: 'bold' }, footStyles: { fillColor: [236, 236, 238], textColor: [17, 17, 17], fontStyle: 'bold' },
+        alternateRowStyles: { fillColor: [247, 247, 248] }, columnStyles: { 0: { cellWidth: 60 }, 2: { cellWidth: 80 }, 3: { halign: 'right', cellWidth: 70 } } });
     }
     const body = items.map((p) => [clean(p.code), clean(p.title), String(p.extra ?? ''), String(p.content ?? ''), gbp(p.due), clean(stLabel(p.stage || '')), p.ready ? 'Yes' : '']);
     if (!pay.task_type_id) doc.autoTable({
@@ -2037,9 +2051,9 @@
       body: body.length ? body : [['', 'The videos in this payment weren\'t recorded.', '', '', '', '', '']],
       foot: body.length ? [['', 'Total', '', String(items.reduce((t, p) => t + Number(p.content || 0), 0)), gbp(pay.gbp_amount), '', '']] : undefined,
       styles: { font: 'helvetica', fontSize: 9, cellPadding: 6, textColor: [30, 30, 38], lineColor: [222, 220, 230], lineWidth: 0.5 },
-      headStyles: { fillColor: [47, 41, 64], textColor: 255, fontStyle: 'bold' },
-      footStyles: { fillColor: [236, 233, 248], textColor: [30, 30, 38], fontStyle: 'bold' },
-      alternateRowStyles: { fillColor: [246, 245, 250] },
+      headStyles: { fillColor: [17, 17, 17], textColor: 255, fontStyle: 'bold' },
+      footStyles: { fillColor: [236, 236, 238], textColor: [17, 17, 17], fontStyle: 'bold' },
+      alternateRowStyles: { fillColor: [247, 247, 248] },
       columnStyles: { 0: { cellWidth: 52 }, 2: { halign: 'right', cellWidth: 56 }, 3: { halign: 'right', cellWidth: 56 }, 4: { halign: 'right', cellWidth: 56 }, 6: { halign: 'center', cellWidth: 40 } },
     });
     let y = doc.lastAutoTable.finalY + 26;
@@ -2153,6 +2167,8 @@
       db.list('finoggin_months', { eq: { workspace_id: S.ws.id } }),
     ]);
     FIN.rows = rows; FIN.st = (srows[0] || {}).settings || {}; FIN.months = mrows;
+    FIN.invoice = null;
+    if (edit) { try { FIN.invoice = (await db.list('finoggin_invoices', { eq: { workspace_id: S.ws.id, month: S.finMonth } }))[0] || null; } catch (e) { console.warn('invoices', e); } }
     const st = FIN.st;
     const rate = { Video: Number(st.rate_video ?? 25), Short: Number(st.rate_short ?? 5) };
     const month = S.finMonth;
@@ -2193,7 +2209,9 @@
         ${month !== today().slice(0, 7) ? '<button class="btn small ghost" id="fin-today">This month</button>' : ''}
         <span class="grow"></span>
         ${paid ? `<span class="badge" style="--c:#6FD3A0">PAID${rec.paid_on ? ' · ' + esc(fmtDate(rec.paid_on)) : ''}${esc(diff)}</span>` : ''}
-        ${edit ? `<button class="btn small ${paid ? '' : 'primary'}" id="fin-paid">${paid ? 'Unmark paid' : 'Mark month paid'}</button>` : ''}</div>
+        ${edit && FIN.invoice ? `<button class="btn small" id="fin-inv-dl" title="Download ${esc(FIN.invoice.number)}">${svg('pdf')}<span>${esc(FIN.invoice.number)}</span></button>${Math.abs(Number(FIN.invoice.total) - t.amount) > 0.001 ? `<span class="badge" style="--c:#F0B25E" title="The invoice says ${esc(money(FIN.invoice.total))}">Changed since invoiced</span>` : ''}` : ''}
+        ${edit ? `<button class="btn small ${FIN.invoice ? '' : 'primary'}" id="fin-inv">${FIN.invoice ? 'Redo invoice' : 'Finalise month'}</button>` : ''}
+        ${edit ? `<button class="btn small" id="fin-paid">${paid ? 'Unmark paid' : 'Mark month paid'}</button>` : ''}</div>
       <div class="cards fin-cards">
         ${card('Video', 'VIDEOS', t.videos, '× ' + money(rate.Video))}${card('Short', 'SHORTS', t.shorts, '× ' + money(rate.Short))}
         ${card('total', paid ? 'PAID' : 'TOTAL DUE', money(t.amount), '', paid ? 'paid' : '')}${card('check', 'NEEDS CHECKING', t.check, '', t.check ? 'attn' : '')}</div>
@@ -2209,6 +2227,8 @@
     on('#fin-add', finAddForm);
     on('#fin-settings', finSettingsForm);
     on('#fin-paid', () => finTogglePaid(rec, t));
+    on('#fin-inv', () => finInvoiceForm(month, t));
+    on('#fin-inv-dl', (e) => busy(e.currentTarget, async () => downloadBlob(await invoicePdf(FIN.invoice), invoiceFileName(FIN.invoice))));
     on('#fin-sync', (e) => busy(e.currentTarget, async () => {
       await db.update('finoggin_settings', { workspace_id: S.ws.id }, { settings: Object.assign({}, FIN.st, { sync_requested: new Date().toISOString() }) });
       toast('Syncing with YouTube. New uploads show up in a minute or two.', 'success');
@@ -2312,22 +2332,37 @@
     } catch (e) { fail(e); }
     render();
   }
-  function finSettingsForm() {
+  async function finSettingsForm() {
     const st = FIN.st;
-    const m = modal({ title: 'Finoggin settings', narrow: true,
+    const info = await finInvoiceInfo();
+    const m = modal({ title: 'Finoggin settings',
       body: `<div class="row2"><label class="field"><span>Per video (£)</span><input type="number" step="0.01" id="fs-v" value="${esc(st.rate_video ?? 25)}"></label>
         <label class="field"><span>Per Short (£)</span><input type="number" step="0.01" id="fs-s" value="${esc(st.rate_short ?? 5)}"></label></div>
         <label class="check" style="margin:-4px 0 14px"><input type="checkbox" id="fs-apply" checked> Update amounts in months that aren't paid yet</label>
         <div class="row2"><label class="field"><span>YouTube channel</span><input type="text" id="fs-h" value="${esc(st.channel_handle || '')}" placeholder="@finoggin"></label>
         <label class="field"><span>Code prefix</span><input type="text" id="fs-p" value="${esc(st.code_prefix || 'FNG')}"></label></div>
         <label class="field"><span>Drive folder with the ${esc(st.code_prefix || 'FNG')} project folders</span><input type="text" id="fs-d" value="${esc(st.drive_folder_id ? 'https://drive.google.com/drive/folders/' + st.drive_folder_id : '')}"></label>
-        <label class="field"><span>Count uploads from</span><input type="date" id="fs-t" value="${esc(st.track_from || '')}"></label>`,
-      foot: '<button class="btn primary" id="fs-save">Save</button>' });
+        <label class="field"><span>Count uploads from</span><input type="date" id="fs-t" value="${esc(st.track_from || '')}"></label>
+        <div class="section-label" style="margin-top:18px">Invoice details</div>
+        <p class="faint small" style="margin:-4px 0 12px">Filled in on each month's invoice. You can still change them when you finalise a month. Only people who can edit Finoggin can see these.</p>
+        ${invoiceFields(info, 'fsi')}
+        <div class="row2"><label class="field"><span>Next invoice number</span><input type="text" id="fsi-next" value="${esc(info.next_number || 'INV-001')}"></label>
+        <label class="field"><span>Payment reference</span><input type="text" id="fsi-reff" value="${esc(info.reference_format || '{MON}-{YYYY}')}" title="{MON} becomes NOV, {YYYY} 2026, {MM} 11"></label></div>
+        <div class="faint small" style="margin:-6px 0 12px">In the reference, {MON} becomes the month (NOV), {YYYY} the year and {MM} the month number.</div>
+        <div class="fin-testpdf"><div><b>Test PDF</b><div class="faint small">See what ${esc(monthName(S.finMonth))}'s invoice would look like. Nothing is saved.</div></div><button class="btn small" id="fs-test">${svg('pdf')}<span>Download test PDF</span></button></div>`,
+      foot: '<button class="btn" data-c>Cancel</button><button class="btn primary" id="fs-save">Save</button>' });
+    $('[data-c]', m.root).onclick = m.close;
+    const readInfo = () => Object.assign({}, info, readInvoiceFields(m.root, 'fsi'), { next_number: $('#fsi-next', m.root).value.trim() || 'INV-001', reference_format: $('#fsi-reff', m.root).value.trim() || '{MON}-{YYYY}' });
+    $('#fs-test', m.root).onclick = (ev) => busy(ev.currentTarget, async () => {
+      const inv = finInvoiceDraft(S.finMonth, readInfo());
+      downloadBlob(await invoicePdf(inv, { test: true }), 'TEST_' + invoiceFileName(inv));
+    });
     $('#fs-save', m.root).onclick = (ev) => busy(ev.currentTarget, async () => {
       const num = (s2, d) => { const x = $(s2, m.root).value; return x === '' || !isFinite(Number(x)) ? d : Number(x); };
       const next = Object.assign({}, st, { rate_video: num('#fs-v', 25), rate_short: num('#fs-s', 5), channel_handle: $('#fs-h', m.root).value.trim(),
         code_prefix: ($('#fs-p', m.root).value.trim() || 'FNG').toUpperCase(), drive_folder_id: driveId($('#fs-d', m.root).value) || st.drive_folder_id || null, track_from: $('#fs-t', m.root).value || st.track_from });
       await db.update('finoggin_settings', { workspace_id: S.ws.id }, { settings: next });
+      await saveInvoiceInfo(readInfo());
       if ($('#fs-apply', m.root).checked) {
         const paidMonths = new Set(FIN.months.filter((x) => x.paid).map((x) => x.month));
         const open = Array.from(new Set(FIN.rows.map((r) => r.month).filter((mo) => mo && !paidMonths.has(mo))));
@@ -2335,6 +2370,168 @@
       }
       toast('Saved', 'success'); m.close();
     });
+  }
+
+  // ------------------------------------------------------------------ Finoggin invoices
+  // Prefilled from Finoggin settings → Invoice details; changeable when finalising a month.
+  const INV_FIELDS = [
+    ['from_name', 'Your name'], ['from_email', 'Your email'], ['bill_to', 'Bill to'],
+    ['payment_method', 'Payment method'], ['account_name', 'Account name'], ['sort_code', 'Sort code'], ['account_number', 'Account number'],
+    ['note', 'Closing line'],
+  ];
+  async function finInvoiceInfo() {
+    try { const r = await db.list('finoggin_invoice_info', { eq: { workspace_id: S.ws.id } }); return (r[0] && r[0].info) || {}; }
+    catch (e) { console.warn('invoice info', e); return {}; }
+  }
+  async function saveInvoiceInfo(info) {
+    const ex = await db.list('finoggin_invoice_info', { eq: { workspace_id: S.ws.id } });
+    if (ex.length) await db.update('finoggin_invoice_info', { workspace_id: S.ws.id }, { info, updated_at: new Date().toISOString() });
+    else await db.insert('finoggin_invoice_info', { workspace_id: S.ws.id, info });
+  }
+  function invoiceFields(d, px, beforeNote) {
+    const DEF = { payment_method: 'Bank Transfer', note: 'Thank you!' };
+    const f = (k, l, extra) => `<label class="field"><span>${l}</span><input type="text" id="${px}-${k}" value="${esc(d[k] != null ? d[k] : (DEF[k] || ''))}" ${extra || ''}></label>`;
+    return `<div class="row2">${f('from_name', 'Your name')}${f('from_email', 'Your email', 'inputmode="email"')}</div>
+      ${f('bill_to', 'Bill to', 'placeholder="Who the invoice is for"')}
+      <div class="row2">${f('payment_method', 'Payment method', 'placeholder="Bank Transfer"')}${f('account_name', 'Account name')}</div>
+      <div class="row2">${f('sort_code', 'Sort code', 'inputmode="numeric" autocomplete="off"')}${f('account_number', 'Account number', 'inputmode="numeric" autocomplete="off"')}</div>
+      ${beforeNote || ''}${f('note', 'Closing line', 'placeholder="Thank you!"')}`;
+  }
+  function readInvoiceFields(root, px) {
+    const o = {}; INV_FIELDS.forEach(([k]) => { const el = $('#' + px + '-' + k, root); if (el) o[k] = el.value.trim(); }); return o;
+  }
+  const MON3 = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'];
+  function invoiceRef(fmt, month) {
+    const [y, mm] = month.split('-');
+    return String(fmt || '{MON}-{YYYY}').replace(/\{MON\}/g, MON3[+mm - 1]).replace(/\{YYYY\}/g, y).replace(/\{YY\}/g, y.slice(2)).replace(/\{MM\}/g, mm);
+  }
+  const nextInvoiceNumber = (n) => { const m = String(n || 'INV-000').match(/^(.*?)(\d+)(\D*)$/); return m ? m[1] + String(+m[2] + 1).padStart(m[2].length, '0') + m[3] : n + '-2'; };
+  function finInvoiceRows(month) {
+    return FIN.rows.filter((e) => e.month === month && e.status !== 'Removed')
+      .map((e) => ({ title: e.title || '', code: e.code || '', kind: e.kind === 'Short' ? 'Short' : 'Long', date: String(e.live_date || '').slice(0, 10), amount: Number(e.amount || 0) }))
+      .sort((a, b) => (a.kind === b.kind ? 0 : a.kind === 'Long' ? -1 : 1) || a.date.localeCompare(b.date));
+  }
+  function finInvoiceDraft(month, info, prev) {
+    const [y, mm] = month.split('-').map(Number);
+    const last = new Date(y, mm, 0); const lastStr = `${y}-${String(mm).padStart(2, '0')}-${String(last.getDate()).padStart(2, '0')}`;
+    const d = Object.assign({}, info, prev ? prev.details : {});
+    if (d.payment_method == null) d.payment_method = 'Bank Transfer';
+    if (d.note == null) d.note = 'Thank you!';
+    if (!prev) {
+      d.invoice_date = today() < lastStr ? today() : lastStr;
+      d.period = new Date(y, mm - 1, 15).toLocaleDateString('en-GB', { month: 'short', year: 'numeric' });
+      d.reference = invoiceRef(info.reference_format, month);
+    }
+    d.rate_long = Number(FIN.st.rate_video ?? 25); d.rate_short = Number(FIN.st.rate_short ?? 5);
+    const rows = finInvoiceRows(month);
+    return { month, number: prev ? prev.number : (info.next_number || 'INV-001'), details: d, rows, total: rows.reduce((a, r) => a + r.amount, 0) };
+  }
+  const invoiceFileName = (inv) => `${inv.number}_${(inv.details.period || inv.month).replace(/\s+/g, '')}_${(inv.details.bill_to || 'Invoice').replace(/[^A-Za-z0-9]+/g, '_')}.pdf`.replace(/_+/g, '_');
+  function finInvoiceForm(month, t) {
+    (async () => {
+      const info = await finInvoiceInfo();
+      const prev = FIN.invoice;
+      const inv = finInvoiceDraft(month, info, prev);
+      const d = inv.details;
+      const longs = inv.rows.filter((r) => r.kind === 'Long').length, shorts = inv.rows.length - longs;
+      const m = modal({ title: (prev ? 'Redo invoice · ' : 'Finalise ') + monthName(month),
+        body: `<div class="inv-sum"><div><span>Long</span><b>${longs}</b></div><div><span>Short</span><b>${shorts}</b></div><div><span>Total due</span><b>${esc(money(inv.total))}</b></div></div>
+          ${t.check ? `<div class="notice" style="border-color:var(--attention-border);margin-bottom:12px">${t.check} upload${t.check === 1 ? ' still needs' : 's still need'} checking. ${t.check === 1 ? 'It\'s' : 'They\'re'} included as ${t.check === 1 ? 'it is' : 'they are'}.</div>` : ''}
+          ${!inv.rows.length ? '<div class="notice" style="margin-bottom:12px">There are no uploads counted in this month yet.</div>' : ''}
+          <div class="row3"><label class="field"><span>Invoice number</span><input type="text" id="iv-number" value="${esc(inv.number)}"></label>
+            <label class="field"><span>Invoice date</span><input type="date" id="iv-date" value="${esc(d.invoice_date || today())}"></label>
+            <label class="field"><span>Billing period</span><input type="text" id="iv-period" value="${esc(d.period || '')}"></label></div>
+          ${invoiceFields(d, 'iv', `<label class="field"><span>Payment reference</span><input type="text" id="iv-reference" value="${esc(d.reference || '')}"></label>`)}
+          <label class="check" style="margin:2px 0 4px"><input type="checkbox" id="iv-keep" checked> Use these details for future invoices too</label>
+          <p class="faint small" style="margin:8px 0 0">Prices: ${esc(money(d.rate_long))} per Long and ${esc(money(d.rate_short))} per Short (from Finoggin settings). ${prev ? 'Redoing keeps the same invoice number unless you change it.' : 'Finalising saves this invoice with the month so you can download it again any time.'}</p>`,
+        foot: `<button class="btn" id="iv-test">${svg('pdf')}<span>Preview PDF</span></button><span class="grow"></span><button class="btn" data-c>Cancel</button><button class="btn primary" id="iv-go">${prev ? 'Save and download' : 'Finalise and download'}</button>` });
+      $('[data-c]', m.root).onclick = m.close;
+      const read = () => {
+        const det = Object.assign({}, d, readInvoiceFields(m.root, 'iv'), { invoice_date: $('#iv-date', m.root).value || today(), period: $('#iv-period', m.root).value.trim(), reference: $('#iv-reference', m.root).value.trim() });
+        return Object.assign({}, inv, { number: $('#iv-number', m.root).value.trim() || inv.number, details: det });
+      };
+      $('#iv-test', m.root).onclick = (ev) => busy(ev.currentTarget, async () => { const x = read(); downloadBlob(await invoicePdf(x, { test: true }), 'PREVIEW_' + invoiceFileName(x)); });
+      $('#iv-go', m.root).onclick = (ev) => busy(ev.currentTarget, async () => {
+        const x = read();
+        if (!x.details.bill_to) { toast('Add who the invoice is for (Bill to).', 'warning'); return; }
+        const row = { number: x.number, details: x.details, rows: x.rows, total: x.total, updated_at: new Date().toISOString() };
+        if (prev) await db.update('finoggin_invoices', { workspace_id: S.ws.id, month }, row);
+        else await db.insert('finoggin_invoices', Object.assign({ workspace_id: S.ws.id, month, created_by: uid() }, row));
+        const keep = $('#iv-keep', m.root).checked;
+        const nextInfo = Object.assign({}, info);
+        if (keep) INV_FIELDS.forEach(([k]) => { nextInfo[k] = x.details[k] || ''; });
+        if (!prev || x.number !== prev.number) nextInfo.next_number = nextInvoiceNumber(x.number);
+        await saveInvoiceInfo(nextInfo);
+        downloadBlob(await invoicePdf(x), invoiceFileName(x));
+        toast(`${x.number} saved and downloaded`, 'success');
+        m.close();
+      });
+    })().catch(fail);
+  }
+  // A plain, tidy invoice (no branding), laid out like a standard freelance invoice.
+  async function invoicePdf(inv, opts) {
+    await loadScript('vendor/jspdf.umd.min.js');
+    await loadScript('vendor/jspdf.plugin.autotable.min.js');
+    const { jsPDF } = window.jspdf;
+    const doc = new jsPDF({ unit: 'pt', format: 'a4' });
+    const W = doc.internal.pageSize.getWidth(), H = doc.internal.pageSize.getHeight(), X = 56;
+    const d = inv.details || {};
+    const clean = (t) => String(t == null ? '' : t).replace(/[^\x20-\x7E\xA0-\xFF\n]/g, '').trim();
+    const gbp = (n) => { n = Number(n || 0); return '£' + (Number.isInteger(n) ? n : n.toFixed(2)); };
+    const dmy = (s2) => { if (!s2) return ''; const [yy, mo, dd] = String(s2).slice(0, 10).split('-'); return `${+dd}/${+mo}/${yy.slice(2)}`; };
+    let y = 76;
+    const need = (h) => { if (y + h > H - 60) { doc.addPage(); y = 64; } };
+    const kv = (label, value) => {
+      if (!value) return;
+      doc.setFont('helvetica', 'bold'); doc.setFontSize(10); doc.setTextColor(20, 20, 20); doc.text(label + ':', X, y);
+      const w = doc.getTextWidth(label + ': ');
+      doc.setFont('helvetica', 'normal'); doc.text(clean(value), X + w, y); y += 16;
+    };
+    const heading = (t2, gap) => { need(40); y += gap == null ? 22 : gap; doc.setFont('helvetica', 'bold'); doc.setFontSize(15); doc.setTextColor(20, 20, 20); doc.text(t2, X, y); y += 22; };
+    const rule = () => { y += 10; doc.setDrawColor(160, 160, 160); doc.setLineWidth(0.75); doc.line(X, y, W - X, y); y += 8; };
+
+    doc.setFont('helvetica', 'bold'); doc.setFontSize(26); doc.setTextColor(20, 20, 20); doc.text('INVOICE', X, y); y += 28;
+    kv('Invoice Number', inv.number); kv('Invoice Date', dmy(d.invoice_date)); kv('Billing Period', d.period);
+    rule();
+    heading('FROM', 18); kv('Name', d.from_name); kv('Email', d.from_email);
+    heading('BILL TO', 10);
+    doc.setFont('helvetica', 'bold'); doc.setFontSize(10); doc.text(clean(d.bill_to || ''), X, y); y += 8;
+    rule();
+    heading('PROJECTS', 18);
+    doc.setFont('helvetica', 'normal'); doc.setFontSize(10.5); doc.setTextColor(40, 40, 40);
+    doc.text(`At the agreed prices of ${gbp(d.rate_long)} for Long Form and ${gbp(d.rate_short)} for Short Form.`, X, y); y += 14;
+    const rows = inv.rows || [];
+    doc.autoTable({
+      startY: y, margin: { left: X, right: X, top: 56, bottom: 56 },
+      head: [['Project', 'Code', 'Type', 'Date Upload', 'Amount']],
+      body: rows.length ? rows.map((r) => [clean(r.title), clean(r.code) || '—', r.kind, dmy(r.date), gbp(r.amount)]) : [['No uploads this month.', '', '', '', '']],
+      styles: { font: 'helvetica', fontSize: 9.5, cellPadding: { top: 6, bottom: 6, left: 7, right: 7 }, textColor: [25, 25, 25], lineColor: [188, 200, 222], lineWidth: 0.6, valign: 'middle' },
+      headStyles: { fillColor: [102, 102, 102], textColor: 255, fontStyle: 'bold', halign: 'center' },
+      columnStyles: { 1: { cellWidth: 74 }, 2: { cellWidth: 52 }, 3: { cellWidth: 74 }, 4: { cellWidth: 60, halign: 'right' } },
+    });
+    y = doc.lastAutoTable.finalY + 26;
+    const longs = rows.filter((r) => r.kind === 'Long').length, shorts = rows.length - longs;
+    need(70);
+    kv('Total Long Forms', String(longs)); kv('Total Short Forms', String(shorts));
+    y += 4; doc.setFont('helvetica', 'bold'); doc.setFontSize(13); doc.text('TOTAL DUE: ' + gbp(inv.total), X, y); y += 6;
+    rule();
+    heading('PAYMENT DETAILS', 18);
+    need(110);
+    kv('Payment Method', d.payment_method); kv('Account Name', d.account_name); kv('Sort Code', d.sort_code); kv('Account Number', d.account_number); kv('Payment Reference', d.reference);
+    if (d.note) { y += 18; need(20); doc.setFont('helvetica', 'normal'); doc.setFontSize(11); doc.text(clean(d.note), X, y); }
+    const pages = doc.getNumberOfPages();
+    for (let i = 1; i <= pages; i++) {
+      doc.setPage(i);
+      doc.setFont('helvetica', 'normal'); doc.setFontSize(8); doc.setTextColor(140, 140, 140);
+      doc.text(`${clean(inv.number)}${pages > 1 ? ` · Page ${i} of ${pages}` : ''}`, W - X, H - 30, { align: 'right' });
+      if (opts && opts.test) {
+        try { doc.saveGraphicsState(); doc.setGState(new doc.GState({ opacity: 0.1 })); } catch (e) { /* older jsPDF */ }
+        doc.setFont('helvetica', 'bold'); doc.setFontSize(96); doc.setTextColor(120, 120, 120);
+        doc.text('PREVIEW', W / 2, H / 2 + 30, { align: 'center', angle: 35 });
+        try { doc.restoreGraphicsState(); } catch (e) { /* ignore */ }
+      }
+    }
+    return doc.output('blob');
   }
 
   // ------------------------------------------------------------------ settings
@@ -2702,7 +2899,8 @@
     box.innerHTML = `<div class="panel scroll-x" style="padding:0"><table class="table"><thead><tr><th>Person</th><th>Access</th><th>Job roles</th><th>Channels</th><th></th></tr></thead><tbody>
       ${S.access.role === 'owner' ? `<tr><td>${who(uid())}<div class="faint small">${esc(S.me.email)}</div></td><td><span class="chip st-pending">Owner</span></td><td>${userRoles(uid()).map((r) => `<span class="chip lg tchip" style="--tc:${esc(r.color)}">${esc(r.name)}</span>`).join(' ') || '<span class="faint small">—</span>'}</td><td>All</td><td class="faint small">You can see every workspace</td></tr>` : ''}
       ${S.members.map((mb) => `<tr><td>${who(mb.user_id)}<div class="faint small">${esc((prof(mb.user_id) || {}).email || '')}</div></td>
-        <td><select data-role="${mb.user_id}" style="width:auto" ${mb.user_id === uid() ? 'disabled' : ''}>${sel(ACCESS_LEVELS.map((r) => [r, ROLE_LABEL[r]]), mb.role)}</select></td>
+        <td><div class="acc-cell"><select data-role="${mb.user_id}" style="width:auto" ${mb.user_id === uid() ? 'disabled' : ''}>${sel(ACCESS_LEVELS.map((r) => [r, ROLE_LABEL[r]]), mb.role)}</select>
+          ${mb.role === 'admin' ? '' : (() => { const n = Object.keys(permChanges(mb)).length; return `<button class="btn small ${n ? 'acc-custom' : 'ghost'}" data-perm="${mb.user_id}" ${mb.user_id === uid() ? 'disabled' : ''}>${n ? `${svg('edit')}<span>${n} change${n === 1 ? '' : 's'}</span>` : `${svg('settings')}<span>Adjust</span>`}</button>`; })()}</div></td>
         <td>${userRoles(mb.user_id).map((r) => `<span class="chip lg tchip" style="--tc:${esc(r.color)}">${esc(r.name)}</span>`).join(' ') || '<span class="faint small">—</span>'}</td>
         <td><button class="btn small" data-chs="${mb.user_id}">${esc(chanNames(mb.channel_ids))}</button></td>
         <td>${mb.user_id === uid() ? '' : `<button class="btn small ghost danger" data-rm="${mb.user_id}">Remove</button>`}</td></tr>`).join('')}
@@ -2715,6 +2913,7 @@
       <div class="faint small" style="margin:12px 0 4px">Job roles (like Thumbnail editor) are set in Settings → Roles and automations.</div>
       <div class="panel"><h3>What each access level can do</h3><div class="meta-list"><div><span>Admin</span><span class="small" style="text-align:right">Everything in this workspace, including people and settings</span></div><div><span>Production manager</span><span class="small" style="text-align:right">Ideas, approvals, pipelines, assigning editors and reviewing edits</span></div><div><span>Editor</span><span class="small" style="text-align:right">Only their own edits, once they're ready to edit, and their own tasks</span></div><div><span>Contributor</span><span class="small" style="text-align:right">Only the tasks given to them (for example thumbnails) and the videos those tasks are for</span></div><div><span>Member</span><span class="small" style="text-align:right">Create and approve ideas, see projects</span></div></div></div>`;
     $$('[data-role]', box).forEach((s) => { s.onchange = async () => { try { await db.update('workspace_members', { workspace_id: S.ws.id, user_id: s.dataset.role }, { role: s.value }); await loadAll(); toast('Role updated', 'success'); } catch (e) { fail(e); } }; });
+    $$('[data-perm]', box).forEach((b) => { b.onclick = () => editPermissions(S.members.find((x) => x.user_id === b.dataset.perm)); });
     $$('[data-rm]', box).forEach((b) => { b.onclick = async () => { if (!(await confirmBox('Remove ' + name(b.dataset.rm) + '?', 'They lose access to this workspace straight away.', 'Remove', true))) return; try { await db.remove('workspace_members', { workspace_id: S.ws.id, user_id: b.dataset.rm }); await loadAll(); render(); } catch (e) { fail(e); } }; });
     $$('[data-unv]', box).forEach((b) => { b.onclick = async () => { try { await db.remove('invites', { id: b.dataset.unv }); render(); } catch (e) { fail(e); } }; });
     $$('[data-chs]', box).forEach((b) => { b.onclick = () => {
@@ -2731,6 +2930,68 @@
       const ids = $('#iv-all', box).checked ? null : $$('[data-ivc]', box).filter((x) => x.checked).map((x) => x.dataset.ivc);
       await db.rpc('invite_member', { p_ws: S.ws.id, p_email: email, p_role: $('#iv-role', box).value, p_channels: ids });
       await loadAll(); toast('Invite saved for ' + email, 'success'); render();
+    });
+  }
+  // ------------------------------------------------------------------ permissions: a preset, adjusted per person
+  // Mirrors the defaults in the database's can() function.
+  const ROLE_PERMS = {
+    production_manager: ['ideas_view', 'ideas_create', 'ideas_approve', 'ideas_move', 'projects_view', 'projects_edit', 'editing_manage', 'review', 'schedule_view', 'schedule_edit', 'payments_view', 'tasks_manage', 'my_tasks'],
+    member: ['ideas_view', 'ideas_create', 'ideas_approve', 'projects_view', 'schedule_view', 'my_tasks'],
+    editor: ['my_edits', 'my_tasks'],
+    contributor: ['my_tasks'],
+  };
+  const PERM_GROUPS = [
+    ['Ideation', [['ideas_view', 'See ideas'], ['ideas_create', 'Add ideas'], ['ideas_approve', 'Approve ideas'], ['ideas_move', 'Move ideas between columns']]],
+    ['Pipeline and Archive', [['projects_view', 'See every video in the pipeline'], ['projects_edit', 'Edit videos, move them and send ideas to the pipeline']]],
+    ['Editing', [['editing_manage', 'Assign editors'], ['review', 'Review edits and ask for adjustments']]],
+    ['Tasks', [['tasks_manage', 'Give out and review tasks'], ['my_tasks', 'Can be given tasks']]],
+    ['Scheduler', [['schedule_view', 'See the schedule'], ['schedule_edit', 'Schedule videos and mark them uploaded']]],
+    ['Payments', [['payments_view', 'See payments'], ['payments_edit', 'Finalise payments and change rates']]],
+    ['Finoggin', [['finoggin_view', 'See the Finoggin tracker'], ['finoggin_edit', 'Edit it, mark months paid and make invoices']]],
+  ];
+  const PERM_NEEDS = { ideas_create: 'ideas_view', ideas_approve: 'ideas_view', ideas_move: 'ideas_view', projects_edit: 'projects_view', schedule_edit: 'schedule_view', payments_edit: 'payments_view', finoggin_edit: 'finoggin_view' };
+  const presetHas = (role, k) => role === 'admin' || (ROLE_PERMS[role] || []).includes(k);
+  // Only the switches that differ from the person's preset (stale overrides that match it are ignored).
+  function permChanges(mb) {
+    const o = mb.permissions || {}; const out = {};
+    PERM_GROUPS.forEach(([, items]) => items.forEach(([k]) => { if (k in o && !!o[k] !== presetHas(mb.role, k)) out[k] = !!o[k]; }));
+    return out;
+  }
+  function editPermissions(mb) {
+    let role = mb.role; let state = {};
+    const groups = () => PERM_GROUPS.filter(([g]) => !(isCustom() && (g === 'Editing' || g === 'Finoggin')));
+    const fill = (useSaved) => { const ch = useSaved ? permChanges(mb) : {}; groups().forEach(([, items]) => items.forEach(([k]) => { state[k] = k in ch ? ch[k] : presetHas(role, k); })); };
+    fill(true);
+    const m = modal({ title: 'Access for ' + name(mb.user_id), body: '', foot: '<button class="btn ghost" id="pm-reset">Reset to preset</button><span class="grow"></span><button class="btn" data-c>Cancel</button><button class="btn primary" id="pm-save">Save</button>' });
+    const draw = () => {
+      const admin = role === 'admin';
+      const changed = groups().reduce((n, [, items]) => n + items.filter(([k]) => state[k] !== presetHas(role, k)).length, 0);
+      m.body.innerHTML = `<label class="field"><span>Preset</span><select id="pm-role">${sel(ACCESS_LEVELS.map((r) => [r, ROLE_LABEL[r]]), role)}</select></label>
+        <p class="faint small" style="margin:-6px 0 14px">${admin ? 'Admins can do everything in this workspace, including people and settings.' : `Start from a preset, then switch things on or off just for ${esc(name(mb.user_id))}. ${changed ? `<b class="pm-count">${changed} change${changed === 1 ? '' : 's'} from ${esc(ROLE_LABEL[role])}</b>` : 'Matches the preset.'}`}</p>
+        <div class="perm-groups ${admin ? 'off' : ''}">${groups().map(([g, items]) => `<div class="perm-group"><div class="perm-h">${esc(g)}</div>${items.map(([k, l]) => {
+          const diff = state[k] !== presetHas(role, k);
+          return `<label class="perm-row ${diff ? 'chg' : ''}"><span class="pl">${esc(l)}${diff ? `<span class="pm-tag">${state[k] ? 'Added' : 'Removed'}</span>` : ''}</span><input type="checkbox" class="switch" data-pk="${k}" ${state[k] || admin ? 'checked' : ''} ${admin ? 'disabled' : ''}></label>`;
+        }).join('')}</div>`).join('')}</div>
+        ${!admin ? '<p class="faint small" style="margin:12px 0 0">Which channels they see is set with the Channels button. Editors and contributors always see their own edits and tasks.</p>' : ''}`;
+      $('#pm-role', m.body).onchange = (e) => { role = e.target.value; fill(false); draw(); };
+      $$('[data-pk]', m.body).forEach((c) => { c.onchange = () => {
+        const k = c.dataset.pk; state[k] = c.checked;
+        if (c.checked && PERM_NEEDS[k]) state[PERM_NEEDS[k]] = true;   // editing something needs seeing it
+        if (!c.checked) Object.keys(PERM_NEEDS).forEach((x) => { if (PERM_NEEDS[x] === k) state[x] = false; });
+        draw();
+      }; });
+      $('#pm-reset', m.root).disabled = admin || !changed;
+    };
+    draw();
+    $('[data-c]', m.root).onclick = m.close;
+    $('#pm-reset', m.root).onclick = () => { fill(false); draw(); };
+    $('#pm-save', m.root).onclick = (e) => busy(e.currentTarget, async () => {
+      const perms = {};
+      if (role !== 'admin') groups().forEach(([, items]) => items.forEach(([k]) => { if (state[k] !== presetHas(role, k)) perms[k] = state[k]; }));
+      // keep any switches for tabs hidden in this workspace type
+      const keep = Object.fromEntries(Object.entries(mb.permissions || {}).filter(([k]) => !groups().some(([, items]) => items.some(([x]) => x === k))));
+      await db.update('workspace_members', { workspace_id: S.ws.id, user_id: mb.user_id }, { role, permissions: role === 'admin' ? {} : Object.assign(keep, perms) });
+      await loadAll(); toast('Access saved for ' + name(mb.user_id), 'success'); m.close();
     });
   }
   async function settingsWorkspaces(box) {

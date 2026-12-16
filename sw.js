@@ -1,7 +1,7 @@
 // GlitchGrid service worker: keeps the app shell available offline and loads fast.
 // Data always comes live from Supabase (other origins are never cached here).
-const CACHE = 'glitchgrid-v11';
-const SHELL = ['./', 'index.html', 'styles.css?v=14', 'app.js?v=15', 'config.js?v=12', 'manifest.webmanifest',
+const CACHE = 'glitchgrid-v12';
+const SHELL = ['./', 'index.html', 'styles.css?v=16', 'app.js?v=16', 'config.js?v=12', 'manifest.webmanifest',
   'icons/logo.png', 'icons/icon-192.png', 'icons/favicon.png'];
 
 self.addEventListener('install', (e) => {
