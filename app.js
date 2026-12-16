@@ -1370,7 +1370,7 @@
           </div>`}
           ${edit && !p.paused ? `<div class="panel"><h3>Move</h3>${tabOn('ideation') ? `<label class="field"><span>Move back to ideation</span><select id="p-pausecol">${sel(ideaCols(), 'new')}</select></label><button class="btn" id="p-pause" style="width:100%;color:var(--attention);border-color:var(--attention-border)">Move back to ideation</button>
             <div class="faint small" style="margin-top:8px">${isCustom() ? `Keeps ${esc(p.code)} and brings it back here when it's sent again.` : `Keeps ${esc(p.code)}, its editor row and folder, and takes it out of the editor's list.`}</div>` : ''}
-            ${isDone(p.stage) ? `<button class="btn" id="p-archive" style="width:100%;margin-top:10px">Archive</button>` : ''}</div>` : ''}
+            <button class="btn" id="p-archive" style="width:100%;margin-top:10px">${svg('archive')}<span>Archive</span></button></div>` : ''}
           <div class="panel"><h3>Activity</h3><div class="log">${activity.map(activityText).join('<br>') || 'No activity yet.'}</div></div>
         </div></div>`;
       const b = m.body;
@@ -1410,7 +1410,7 @@
       on('#p-force', async () => { if (!(await confirmBox('Complete ' + p.code + ' anyway?', 'It moves to Completed and the scheduler now, even though some of its Shorts aren\'t done.', 'Complete anyway'))) return; await db.rpc('complete_package', { p_project: id }); toast('Moved to Completed', 'success'); await reload(); });
       const pm = $('#p-paymonth', b); if (pm) pm.onchange = async () => { try { await db.update('projects', { id }, { pay_month: pm.value || null }); toast(pm.value ? 'It will be paid in ' + monthName(pm.value) : 'Paid in the month it completes', 'success'); await loadWork(); } catch (e) { fail(e); } };
       on('#p-pause', async () => { await db.rpc('pause_project', { p_project: id, p_column: $('#p-pausecol', b).value }); toast('Moved back to ideation', 'success'); await loadWork(); m.close(); });
-      on('#p-archive', async () => { if (!(await confirmBox('Archive ' + p.code + '?', 'It moves to the Archive. You can restore it from there.', 'Archive'))) return; await db.update('projects', { id }, { archived: true, archived_on: today() }); await loadWork(); m.close(); });
+      on('#p-archive', async () => { if (!(await confirmBox('Archive ' + p.code + '?', (isDone(p.stage) ? '' : 'It isn\'t finished yet (' + p.stage + '). ') + 'It moves to the Archive. You can restore it from there.', 'Archive'))) return; await db.update('projects', { id }, { archived: true, archived_on: today() }); await loadWork(); m.close(); });
       on('#p-comment', async () => { const t = $('#p-cmt', b).value.trim(); if (!t) { toast('Write a comment first.', 'warning'); return; } await db.rpc('add_comment', { p_idea: null, p_project: id, p_body: t, p_kind: 'comment' }); await draw(); });
       on('#p-addshort', async () => {
         const n = kids.length + 1;
