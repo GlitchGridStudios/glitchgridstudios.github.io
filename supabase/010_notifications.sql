@@ -43,6 +43,17 @@ create table if not exists public.push_subscriptions (
 );
 create index if not exists push_subscriptions_user_idx on public.push_subscriptions (user_id);
 
+-- The push key pair. Made by the push Edge Function on its first run; only the server can read it
+-- (row level security is on with no policies). The public half is handed to the app by that function.
+create table if not exists public.push_keys (
+  id int primary key default 1 check (id = 1),
+  public_key text not null,
+  private_key text not null,
+  created_at timestamptz not null default now()
+);
+alter table public.push_keys enable row level security;
+revoke all on public.push_keys from anon, authenticated;
+
 alter table public.notifications enable row level security;
 alter table public.notification_prefs enable row level security;
 alter table public.push_subscriptions enable row level security;
@@ -247,22 +258,19 @@ drop trigger if exists task_assign_notify on public.tasks;
 create trigger task_assign_notify after insert or update of assignee on public.tasks for each row execute function public.task_assign_notify();
 
 -- ---------------------------------------------------------------- push
--- Hands each pushable notification to the "push" Edge Function (it sends to that person's devices).
-create or replace function public.notification_push() returns trigger
-language plpgsql security definer set search_path = public as $$
-begin
-  if new.push and exists (select 1 from push_subscriptions where user_id = new.user_id) then
-    execute 'select net.http_post(url := $1, body := $2, headers := $3)'
-      using 'https://umtqzbhbaubzkbbpfhik.supabase.co/functions/v1/push',
-            jsonb_build_object('id', new.id), '{"Content-Type":"application/json"}'::jsonb;
-  end if;
-  return null;
-exception when others then
-  raise warning 'push skipped: %', sqlerrm;
-  return null;
-end $$;
+-- Push is sent by the "push" Edge Function. A Supabase Database Webhook ("push-notifications",
+-- set up in the dashboard: notifications · INSERT → Edge Function push, with the service key
+-- header) calls it for each new notification; it skips ones that shouldn't be pushed.
 drop trigger if exists notification_push on public.notifications;
-create trigger notification_push after insert on public.notifications for each row execute function public.notification_push();
+drop function if exists public.notification_push();
+
+-- The public half of the push key, for the app to turn push on for a device.
+create or replace function public.push_public_key() returns text
+language sql stable security definer set search_path = public as $$
+  select public_key from push_keys where id = 1
+$$;
+revoke all on function public.push_public_key() from public, anon;
+grant execute on function public.push_public_key() to authenticated;
 
 do $$ begin
   create extension if not exists pg_net;
