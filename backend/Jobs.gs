@@ -145,7 +145,7 @@ function jobAlerts_() {
       else if (r.action === 'task changes') t = '🔧 Changes were asked for on the ' + ty + on + '.';
       else if (r.action === 'task done') t = '✅ The ' + ty + on + ' is done.';
     }
-    else if (r.action === 'automation alert') t = '⚡ ' + (d.message || d.auto || 'Automation') + (d.code ? ' · **' + d.code + '** ' + (d.title || '') : '') + (d.task ? ' · ' + d.task : '');
+    else if (r.action === 'automation alert' && d.discord !== false) t = '⚡ ' + (d.message || d.auto || 'Automation') + (d.code ? ' · **' + d.code + '** ' + (d.title || '') : '') + (d.task ? ' · ' + d.task : '');
     else if (r.action === 'uploaded' && p) t = '🔴 ' + pName + ' is live' + (d.url ? ': <' + d.url + '>' : '.');
     if (t) lines.push(t);
   });
@@ -172,6 +172,7 @@ function jobsFinogginHourly() {
   if (!lock.tryLock(20000)) return { skipped: 'busy' };
   try {
     const out = [];
+    try { sb_('post', 'rpc/prune_notifications', {}); } catch (e) { console.warn('prune notifications: ' + e); }
     sbGet_('finoggin_settings?select=*').forEach(function (row) {
       try { out.push(finSyncSupabase_(row)); } catch (e) { console.error('finoggin ' + row.workspace_id + ': ' + e); out.push({ error: String(e) }); }
     });
