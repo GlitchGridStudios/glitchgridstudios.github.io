@@ -8,8 +8,8 @@
   const TEST = window.GG_TEST || null;   // set only by the local test harness
   let sb = null;
 
-  const STAGES = ['Ready to Record', 'Awaiting Footage', 'Ready to Edit', 'Editing', 'QC', 'Revisions', 'Awaiting Shorts', 'Ready to Upload', 'Scheduled', 'Completed'];
-  const DONE = ['Ready to Upload', 'Scheduled', 'Completed'];   // the Completed group: ready to schedule, scheduled, live
+  const VIDEO_STAGES = ['Ready to Record', 'Awaiting Footage', 'Ready to Edit', 'Editing', 'QC', 'Revisions', 'Awaiting Shorts', 'Ready to Upload', 'Scheduled', 'Completed'];
+  const VIDEO_DONE = ['Ready to Upload', 'Scheduled', 'Completed'];   // the Completed group: ready to schedule, scheduled, live
   const PRE_EDIT = ['Ready to Record', 'Awaiting Footage'];
   const IDEA_COLS = [['new', 'New ideas'], ['pending', 'Pending approval'], ['prep', 'Preparation'], ['ready', 'Ready']];
   const STATUS_LABEL = { none: 'No approval', pending: 'Pending approval', single: 'Single approved', double: 'Double approved', feedback: 'Feedback provided' };
@@ -21,13 +21,13 @@
   // The idea brief. Each workspace can change this template in Settings → Layout.
   const DEFAULT_BRIEF = [{ key: 'idea', label: 'Idea', type: 'long' }, { key: 'draft_package', label: 'Draft package', type: 'long' },
     { key: 'recording_notes', label: 'Recording notes', type: 'long' }, { key: 'inspiration', label: 'Inspiration', type: 'long' }];
-  const FIELD_TYPES = [['long', 'Long text'], ['text', 'Short text'], ['link', 'Link'], ['images', 'Images']];
+  const FIELD_TYPES = [['long', 'Long text'], ['text', 'Short text'], ['link', 'Link'], ['images', 'Images'], ['number', 'Number'], ['date', 'Date'], ['select', 'Dropdown'], ['check', 'Tick box']];
   const OPTIONAL_STAGES = ['Awaiting Footage', 'QC', 'Revisions', 'Awaiting Shorts', 'Scheduled'];   // stages a workspace can switch off
 
   const S = {
     user: null, me: null, workspaces: [], ws: null, access: null,
     channels: [], members: [], profiles: {}, ideas: [], votes: [], projects: [],
-    view: null, channel: 'all', ideaCol: 'pending', pipeCol: 'record', pipeTab: 'board', editsFilter: 'active', settingsTab: 'workspace',
+    tag: null, view: null, channel: 'all', ideaCol: 'pending', pipeCol: 'record', pipeTab: 'board', editsFilter: 'active', settingsTab: 'workspace',
     finMonth: null, modalOpen: false, rt: null,
     tasks: [], roles: [], memberRoles: [], taskTypes: [], taskType: 'all', taskWho: 'all', payView: 'editing',
   };
@@ -59,16 +59,33 @@
   // Workspace layout (Settings → Layout). Empty settings mean the main GlitchGrid layout.
   const wsSet = () => (S.ws && S.ws.settings) || {};
   const L = () => wsSet().layout || {};
+  // Custom workspaces have their own types, columns and stages (Settings → Layout); video workspaces use the GlitchGrid setup.
+  const isCustom = () => wsSet().kind === 'custom';
+  const pipeSetup = () => wsSet().pipeline || { columns: [], stages: [] };
+  const stages = () => {
+    if (!isCustom()) return VIDEO_STAGES;
+    const cols = (pipeSetup().columns || []).map((c) => c.key); const st = pipeSetup().stages || [];
+    return st.map((x, i) => [x, i]).sort((a, b) => (cols.indexOf(a[0].column) - cols.indexOf(b[0].column)) || a[1] - b[1]).map(([x]) => x.name);
+  };
+  const isDone = (st) => isCustom() ? (pipeSetup().stages || []).some((x) => x.name === st && ((pipeSetup().columns || []).find((c) => c.key === x.column) || {}).done) : VIDEO_DONE.includes(st);
+  const itemTypes = () => isCustom() ? (wsSet().types && wsSet().types.length ? wsSet().types : [{ name: 'Item', color: '#8b7cf6' }]) : [{ name: 'Long', color: typeColorV('Long') }, { name: 'Short', color: typeColorV('Short') }];
+  const typeOptions = () => itemTypes().map((t) => [t.name, t.name]);
+  const wsTags = () => wsSet().tags || [];
+  const tagColor = (t) => (wsTags().find((x) => x.name === t) || {}).color || '#9095a3';
+  const tagChips = (tags) => (tags || []).map((t) => `<span class="chip tag" style="--tc:${esc(tagColor(t))}">${esc(t)}</span>`).join('');
+  const chanWord = (plural) => { const w = (L().group_label || (isCustom() ? 'Group' : 'Channel')).trim(); return plural ? (w.endsWith('s') ? w : w + 's') : w; };
+  const itemWord = () => (L().item_label || (isCustom() ? 'Item' : 'Video')).trim();
   const tabOn = (id) => !(L().tabs && L().tabs[id] && L().tabs[id].on === false);
   const tabLabel = (id, def) => (L().tabs && L().tabs[id] && L().tabs[id].label) || def;
-  const stLabel = (st) => (L().stages && L().stages[st]) || st;
-  const stageOff = (st) => (L().hidden_stages || []).includes(st);
+  const stLabel = (st) => (!isCustom() && L().stages && L().stages[st]) || st;
+  const stageOff = (st) => !isCustom() && (L().hidden_stages || []).includes(st);
   const ideaCols = () => IDEA_COLS.map(([k, l]) => [k, (L().idea_cols && L().idea_cols[k]) || l]);
   const colName = (k) => k === 'sent' ? 'Pipeline' : ((ideaCols().find((c) => c[0] === k) || [])[1] || k);
   const briefTpl = () => { const t = wsSet().brief_template; return Array.isArray(t) && t.length ? t : DEFAULT_BRIEF; };
   // Content type colours (Settings → Layout); tags and calendar blocks use them.
   const DEFAULT_TYPE_COLORS = { Long: '#8b7cf6', Short: '#f2836f' };
-  const typeColor = (t) => (wsSet().type_colors || {})[t] || DEFAULT_TYPE_COLORS[t] || '#9095a3';
+  const typeColorV = (t) => (wsSet().type_colors || {})[t] || DEFAULT_TYPE_COLORS[t] || '#9095a3';
+  const typeColor = (t) => isCustom() ? ((wsSet().types || []).find((x) => x.name === t) || {}).color || '#9095a3' : typeColorV(t);
   const typeChip = (t) => `<span class="chip lg tchip" style="--tc:${esc(typeColor(t))}">${esc(t)}</span>`;
   const payRates = () => Object.assign({ video_plus_short: 31, extra_short: 8, short_only: 8 }, wsSet().payments || {});
   const monthName = (m) => new Date(m + '-01T12:00:00').toLocaleDateString('en-GB', { month: 'long', year: 'numeric' });
@@ -82,6 +99,13 @@
     const settings = Object.assign({}, (w && w.settings) || {}, patch);
     const rows = await db.update('workspaces', { id: w.id }, { settings });
     Object.assign(w, rows[0] || { settings });
+    if (S.ws && S.ws.id === w.id && S.ws !== w) Object.assign(S.ws, rows[0] || { settings });
+  }
+  // Reload the workspace list without losing the link to the one that's open.
+  async function reloadWorkspaces() {
+    S.workspaces = await db.list('workspaces', { order: [['created_at', true]] });
+    if (S.ws) { const cur = S.workspaces.find((w) => w.id === S.ws.id); if (cur) S.ws = cur; }
+    return S.workspaces;
   }
 
   // ------------------------------------------------------------------ files (images in briefs and comments, payment PDFs)
@@ -286,12 +310,12 @@
   const VIEWS = [
     { id: 'ideation', label: 'Ideation', show: () => can('ideas_view') },
     { id: 'pipeline', label: 'Pipeline', show: () => can('projects_view') },
-    { id: 'editing', label: 'Editing', show: () => can('editing_manage') || can('review') },
-    { id: 'myedits', label: 'My edits', show: () => S.access && (S.access.role === 'editor' || S.projects.some((p) => p.assigned_editor === uid())) },
+    { id: 'editing', label: 'Editing', show: () => !isCustom() && (can('editing_manage') || can('review')) },
+    { id: 'myedits', label: 'My edits', show: () => !isCustom() && S.access && (S.access.role === 'editor' || S.projects.some((p) => p.assigned_editor === uid())) },
     { id: 'mytasks', label: 'My tasks', show: () => can('my_tasks') && ((S.tasks || []).some((t) => t.assignee === uid()) || ((S.access && S.access.job_roles) || []).length > 0) },
     { id: 'tasks', label: 'Tasks', show: () => can('tasks_manage') && (S.taskTypes || []).length > 0 },
     { id: 'schedule', label: 'Scheduler', show: () => can('schedule_view') },
-    { id: 'payments', label: 'Payments', show: () => can('payments_view') },
+    { id: 'payments', label: 'Payments', show: () => can('payments_view') && (!isCustom() || (S.taskTypes || []).some((t) => Number(t.pay_rate) > 0 || Number(t.pay_rate_short) > 0)) },
     { id: 'archive', label: 'Archive', show: () => can('projects_view') },
     { id: 'finoggin', label: 'Finoggin', show: () => can('finoggin_view') && S.channels.some((c) => c.extras && c.extras.uploads_tracker) },
     { id: 'settings', label: 'Settings', show: () => isAdmin() },
@@ -344,7 +368,7 @@
       const me = await db.list('profiles', { eq: { id: uid() } });
       S.me = me[0] || { id: uid(), email: S.user.email };
       S.profiles[uid()] = S.me;
-      S.workspaces = await db.list('workspaces', { order: [['created_at', true]] });
+      await reloadWorkspaces();
       $('#me-name').textContent = S.me.display_name || S.me.email;
       $('#boot').classList.add('hidden');
       if (!S.workspaces.length) return noWorkspace();
@@ -547,6 +571,8 @@
   const briefHasContent = (brief) => Object.values(brief || {}).some((v) => String(v || '').trim());
   function fieldView(f, v) {
     v = String(v == null ? '' : v);
+    if (f.type === 'check') return v === 'yes' ? `<span style="color:var(--success)">${svg('check')} Yes</span>` : '<span class="faint">No</span>';
+    if (f.type === 'date' && v.trim()) return esc(fmtDate(v.trim()));
     if (!v.trim()) return '<span class="faint">—</span>';
     if (f.type === 'images') { const ps = imgPaths(v).filter((p) => /^[0-9a-f-]{36}\//.test(p)); return ps.length ? `<div class="gallery">${ps.map((p) => `<img data-gg="${esc(p)}" alt="">`).join('')}</div>` : rich(v); }
     if (f.type === 'link') return /^https?:\/\//.test(v.trim()) ? linkify(esc(v.trim())) : esc(v);
@@ -561,6 +587,10 @@
     const input = (f) => {
       const v = String(brief[f.key] == null ? '' : brief[f.key]);
       if (f.type === 'text') return `<input type="text" class="bare" data-brief="${esc(f.key)}" value="${esc(v)}" aria-label="${esc(f.label)}">`;
+      if (f.type === 'number') return `<input type="number" step="any" class="bare" data-brief="${esc(f.key)}" value="${esc(v)}" aria-label="${esc(f.label)}">`;
+      if (f.type === 'date') return `<input type="date" class="bare" data-brief="${esc(f.key)}" value="${esc(v.slice(0, 10))}" aria-label="${esc(f.label)}">`;
+      if (f.type === 'select') return `<select class="bare" data-brief="${esc(f.key)}" aria-label="${esc(f.label)}">${sel([['', '—']].concat(String(f.options || '').split(',').map((o) => o.trim()).filter(Boolean).map((o) => [o, o])).concat(v && !String(f.options || '').split(',').map((o) => o.trim()).includes(v) ? [[v, v]] : []), v)}</select>`;
+      if (f.type === 'check') return `<label class="check bare-check"><input type="checkbox" data-brief-check="${esc(f.key)}" ${v === 'yes' ? 'checked' : ''}> Yes</label>`;
       if (f.type === 'link') return `<input type="url" class="bare" data-brief="${esc(f.key)}" value="${esc(v)}" placeholder="https://" aria-label="${esc(f.label)}">`;
       if (f.type === 'images') return `<div class="gallery edit" data-gal="${esc(f.key)}">${imgPaths(v).map((p) => `<span class="gi" data-p="${esc(p)}"><img data-gg="${esc(p)}" alt=""><button type="button" class="gx" aria-label="Remove image">×</button></span>`).join('')}<button type="button" class="gadd" data-gadd="${esc(f.key)}">${svg('plus')}<span>Add images</span></button></div><input type="hidden" data-brief="${esc(f.key)}" value="${esc(v)}">`;
       return `<textarea data-brief="${esc(f.key)}" data-rich aria-label="${esc(f.label)}">${esc(v)}</textarea><div class="ta-preview"></div><div class="ftools"><button type="button" class="btn small ghost" data-addimg>${svg('image')}<span>Add image</span></button><span class="faint small">or paste or drop one in. Links become clickable.</span></div>`;
@@ -587,15 +617,16 @@
     });
     hydrate(root);
   }
-  const readBrief = (root) => Object.fromEntries($$('[data-brief]', root).map((t) => [t.dataset.brief, t.value.trim()]));
+  const readBrief = (root) => Object.assign(Object.fromEntries($$('[data-brief]', root).map((t) => [t.dataset.brief, t.value.trim()])),
+    Object.fromEntries($$('[data-brief-check]', root).map((c) => [c.dataset.briefCheck, c.checked ? 'yes' : ''])));
 
   function newIdea() {
     const chans = S.channels.filter((c) => !S.access.channel_ids || S.access.channel_ids.includes(c.id));
     const m = modal({
       title: 'New idea', wide: true, focus: true,
       body: `<label class="field"><span>Title</span><input type="text" id="ni-title" placeholder="Minecraft, but…"></label>
-        <div class="row2"><label class="field"><span>Channel</span><select id="ni-chan">${sel(chans.map((c) => [c.id, c.name]), S.channel !== 'all' ? S.channel : (chans[0] || {}).id)}</select></label>
-        <label class="field"><span>Format</span><select id="ni-format">${sel([['Long', 'Long'], ['Short', 'Short']], 'Long')}</select></label></div>
+        <div class="row2"><label class="field"><span>${esc(chanWord())}</span><select id="ni-chan">${sel(chans.map((c) => [c.id, c.name]), S.channel !== 'all' ? S.channel : (chans[0] || {}).id)}</select></label>
+        <label class="field"><span>${isCustom() ? 'Type' : 'Format'}</span><select id="ni-format">${sel(typeOptions(), itemTypes()[0].name)}</select></label></div>
         <label class="field"><span>Put it in</span><select id="ni-col">${sel(ideaCols().slice(0, 2), 'new')}</select></label>
         ${briefEdit({})}<div class="err small hidden" id="ni-err" style="color:var(--danger)"></div>`,
       foot: '<button class="btn" data-close2>Cancel</button><button class="btn primary" id="ni-save">Add idea</button>',
@@ -677,8 +708,8 @@
           <div class="panel"><div class="meta-list">
             <div><span>Status</span>${stChip(i.approval_status)}</div>
             <div><span>Column</span>${canEdit ? `<select id="i-col" style="width:auto">${sel(ideaCols(), i.board_column)}</select>` : esc(colName(i.board_column))}</div>
-            <div><span>Channel</span>${canEdit ? `<select id="i-chan" style="width:auto">${sel(S.channels.map((c) => [c.id, c.name]), i.channel_id)}</select>` : chanChip(i.channel_id)}</div>
-            <div><span>Format</span>${canEdit ? `<select id="i-format" style="width:auto">${sel([['Long', 'Long'], ['Short', 'Short']], i.format)}</select>` : esc(i.format)}</div>
+            <div><span>${esc(chanWord())}</span>${canEdit ? `<select id="i-chan" style="width:auto">${sel(S.channels.map((c) => [c.id, c.name]), i.channel_id)}</select>` : chanChip(i.channel_id)}</div>
+            <div><span>${isCustom() ? 'Type' : 'Format'}</span>${canEdit ? `<select id="i-format" style="width:auto">${sel(typeOptions(), i.format)}</select>` : esc(i.format)}</div>
             <div><span>Created by</span>${i.created_by ? who(i.created_by) : '<span class="faint">Imported</span>'}</div>
             ${i.project_id ? `<div><span>Project</span><span class="pid">${esc((S.projects.find((p) => p.id === i.project_id) || {}).code || 'Paused')}</span></div>` : ''}
           </div></div>
@@ -723,41 +754,50 @@
   // ------------------------------------------------------------------ pipeline
   const editorLine = (p) => p.assigned_editor ? who(p.assigned_editor) : p.planned_editor ? `<span class="who">${avatar(p.planned_editor)}Planned: ${esc(name(p.planned_editor))}</span>` : '<span class="faint">Unassigned</span>';
   // The board shows three groups; each card keeps its detailed stage as a tag.
-  const GROUPS = [
+  const VIDEO_GROUPS = [
     { key: 'record', label: 'Ready to record', stages: ['Ready to Record', 'Awaiting Footage'], dropStage: 'Ready to Record' },
     { key: 'production', label: 'In production', stages: ['Ready to Edit', 'Editing', 'QC', 'Revisions', 'Awaiting Shorts'], dropStage: 'Ready to Edit' },
     // An edit approved in QC lands here as Ready to Upload; uploading and scheduling happen from Completed.
     // A video with Shorts only gets here once its Shorts are done too (until then: Awaiting Shorts).
-    { key: 'done', label: 'Completed', stages: DONE, dropStage: 'Ready to Upload' },
+    { key: 'done', label: 'Completed', stages: VIDEO_DONE, dropStage: 'Ready to Upload' },
   ];
+  const groups = () => isCustom()
+    ? (pipeSetup().columns || []).map((c) => { const st = (pipeSetup().stages || []).filter((x) => x.column === c.key).map((x) => x.name); return { key: c.key, label: c.label, stages: st, dropStage: st[0], done: !!c.done }; })
+    : VIDEO_GROUPS;
   const stageChip = (st) => `<span class="chip stage-chip">${esc(st)}</span>`;
   const kidsOf = (p) => S.projects.filter((x) => x.parent_id === p.id && !x.archived);
-  const shortsDone = (p) => kidsOf(p).filter((k) => DONE.includes(k.stage)).length;
+  const shortsDone = (p) => kidsOf(p).filter((k) => isDone(k.stage)).length;
   const pStageChip = (p) => p.stage === 'Awaiting Shorts'
     ? `<span class="chip stage-chip wait">${esc(stLabel('Awaiting Shorts'))} · ${shortsDone(p)} of ${kidsOf(p).length} done</span>`
     : stageChip(stLabel(p.stage)) + (p.stage === 'Scheduled' && p.scheduled_for ? ` <span class="faint small">${esc(fmtDate(p.scheduled_for))}</span>` : '');
   function viewPipeline(main) {
-    const all = S.projects.filter((p) => inChannel(p) && !p.parent_id);
+    const G = groups();
+    if (!G.some((g) => g.key === S.pipeCol)) S.pipeCol = (G[0] || {}).key;
+    if (S.tag && !wsTags().some((t) => t.name === S.tag)) S.tag = null;
+    const all = S.projects.filter((p) => inChannel(p) && !p.parent_id && (!S.tag || (p.tags || []).includes(S.tag)));
     const active = all.filter((p) => !p.paused);
     const paused = all.filter((p) => p.paused);
     const shorts = (p) => S.projects.filter((x) => x.parent_id === p.id).length;
-    const order = (a, b) => STAGES.indexOf(a.stage) - STAGES.indexOf(b.stage) || a.code.localeCompare(b.code, undefined, { numeric: true });
+    const order = (a, b) => stages().indexOf(a.stage) - stages().indexOf(b.stage) || a.code.localeCompare(b.code, undefined, { numeric: true });
     const card = (p) => `<button class="tcard ${p.paused ? 'paused' : ''}" draggable="${can('projects_edit') && !p.paused ? 'true' : 'false'}" data-proj="${esc(p.id)}">
       <span class="foot" style="color:inherit"><span class="pid">${esc(p.code)}</span>${pStageChip(p)}</span><span class="t">${esc(p.title)}</span>
-      <span class="chips">${S.channel === 'all' ? chanChip(p.channel_id) : ''}${typeChip(p.format)}${shorts(p) ? `<span class="chip lg">+${shorts(p)} Short${shorts(p) > 1 ? 's' : ''}</span>` : ''}${esChip(p.edit_status)}</span>
-      <span class="foot">${editorLine(p)}</span></button>`;
+      <span class="chips">${S.channel === 'all' ? chanChip(p.channel_id) : ''}${typeChip(p.format)}${tagChips(p.tags)}${shorts(p) ? `<span class="chip lg">+${shorts(p)} Short${shorts(p) > 1 ? 's' : ''}</span>` : ''}${isCustom() ? '' : esChip(p.edit_status)}</span>
+      ${isCustom() ? (tasksOn(p.id).length ? `<span class="foot">${tasksOn(p.id).map((tk) => `<i class="sb-task ${tk.status === 'done' ? 'done' : ''}" style="--tc:${esc(taskType(tk.task_type_id).color)}" title="${esc(taskType(tk.task_type_id).name)}: ${esc(TASK_STATUS[tk.status])}"></i>`).join('')}</span>` : '') + (p.due_date ? `<span class="foot">${dueText(p)}</span>` : '') : `<span class="foot">${editorLine(p)}</span>`}</button>`;
     const pl = viewTitle('pipeline', 'Pipeline');
     const title = S.channel === 'all' ? pl : chan(S.channel).name + ' · ' + pl;
     const gLabel = (g) => (L().groups && L().groups[g.key]) || g.label;
-    main.innerHTML = topbar(title) + chanBar()
-      + `<div class="seg" style="margin-bottom:14px"><button class="${S.pipeTab === 'board' ? 'active' : ''}" data-tab="board">Board</button><button class="${S.pipeTab === 'paused' ? 'active' : ''}" data-tab="paused">Paused · ${paused.length}</button></div>`
+    main.innerHTML = topbar(title, can('projects_edit') ? `<button class="btn primary" id="pl-new">${svg('plus')}<span>New ${esc(itemWord().toLowerCase())}</span></button>` : '') + chanBar()
+      + `<div class="toolbar" style="flex-wrap:wrap;margin-bottom:14px"><div class="seg" style="margin:0"><button class="${S.pipeTab === 'board' ? 'active' : ''}" data-tab="board">Board</button>${paused.length || tabOn('ideation') ? `<button class="${S.pipeTab === 'paused' ? 'active' : ''}" data-tab="paused">Paused · ${paused.length}</button>` : ''}</div>
+        ${wsTags().length ? `<div class="tagbar">${wsTags().map((t) => `<button class="chip tag ${S.tag === t.name ? 'on' : ''}" style="--tc:${esc(t.color)}" data-tagf="${esc(t.name)}">${esc(t.name)}</button>`).join('')}</div>` : ''}</div>`
       + (S.pipeTab === 'paused'
         ? `<div class="notice">Paused projects were moved back to ideation. They keep their code and folder, and come back here when they're sent to the pipeline again.</div><div class="list">${paused.map((p) => `<button class="item" data-proj="${esc(p.id)}" style="text-align:left;color:inherit;font:inherit"><div class="main"><div class="title"><span class="pid">${esc(p.code)}</span> ${esc(p.title)}</div><div class="sub">${chanChip(p.channel_id)} In ideation: ${esc(colName((S.ideas.find((i) => i.id === p.idea_id) || {}).board_column || '') || '—')}</div></div></button>`).join('') || '<div class="empty">No paused projects.</div>'}</div>`
-        : `<div class="coltabs">${GROUPS.map((g) => `<button class="pill ${S.pipeCol === g.key ? 'active' : ''}" data-pcol="${g.key}">${esc(gLabel(g))} · ${active.filter((p) => g.stages.includes(p.stage)).length}</button>`).join('')}</div>
-          <div class="board-wrap"><div class="board ideas-board pipe3">${GROUPS.map((g) => { const items = active.filter((p) => g.stages.includes(p.stage)).sort(order); return `<section class="col ${S.pipeCol === g.key ? 'show' : ''}" data-drop="${g.key}" aria-label="${esc(gLabel(g))}"><div class="col-head"><h2>${esc(gLabel(g))}<span class="n">${items.length}</span></h2></div>${items.map(card).join('') || '<div class="faint small" style="padding:6px 4px">Nothing here</div>'}</section>`; }).join('')}</div></div>`);
+        : `<div class="coltabs">${groups().map((g) => `<button class="pill ${S.pipeCol === g.key ? 'active' : ''}" data-pcol="${g.key}">${esc(gLabel(g))} · ${active.filter((p) => g.stages.includes(p.stage)).length}</button>`).join('')}</div>
+          <div class="board-wrap"><div class="board ideas-board pipe3" style="${G.length > 3 ? 'grid-auto-columns:minmax(240px,1fr)' : ''}">${groups().map((g) => { const items = active.filter((p) => g.stages.includes(p.stage)).sort(order); return `<section class="col ${S.pipeCol === g.key ? 'show' : ''}" data-drop="${g.key}" aria-label="${esc(gLabel(g))}"><div class="col-head"><h2>${esc(gLabel(g))}<span class="n">${items.length}</span></h2></div>${items.map(card).join('') || '<div class="faint small" style="padding:6px 4px">Nothing here</div>'}</section>`; }).join('')}</div></div>`);
     bindChanBar(main);
     $$('[data-tab]', main).forEach((b) => { b.onclick = () => { S.pipeTab = b.dataset.tab; render(); }; });
     $$('[data-pcol]', main).forEach((b) => { b.onclick = () => { S.pipeCol = b.dataset.pcol; render(); }; });
+    $$('[data-tagf]', main).forEach((b) => { b.onclick = () => { S.tag = S.tag === b.dataset.tagf ? null : b.dataset.tagf; render(); }; });
+    const nb = $('#pl-new', main); if (nb) nb.onclick = () => newItem();
     $$('[data-proj]', main).forEach((b) => {
       b.onclick = () => openProject(b.dataset.proj);
       b.ondragstart = (e) => { e.dataTransfer.setData('text/plain', b.dataset.proj); };
@@ -768,15 +808,44 @@
       col.ondrop = async (e) => {
         e.preventDefault(); col.classList.remove('drop');
         const p = S.projects.find((x) => x.id === e.dataTransfer.getData('text/plain'));
-        const g = GROUPS.find((x) => x.key === col.dataset.drop);
-        if (!p || !g || g.stages.includes(p.stage)) return;   // moving within a group: change the stage in the project
+        const g = groups().find((x) => x.key === col.dataset.drop);
+        if (!p || !g || !g.dropStage || g.stages.includes(p.stage)) return;   // moving within a group: change the stage in the project
         try {
           await db.rpc('set_project_stage', { p_project: p.id, p_stage: g.dropStage });
-          if (g.key === 'done' && kidsOf(p).some((k) => !DONE.includes(k.stage))) toast(`${p.code} will move to ${gLabel(g)} once its Shorts are done. Open it to complete it anyway.`, 'warning');
-          if (g.key === 'production' && PRE_EDIT.includes(p.stage)) toast(p.planned_editor ? 'Handed to ' + name(p.planned_editor) : 'Ready to edit — no editor planned yet', p.planned_editor ? 'success' : 'warning');
+          if (!isCustom() && g.key === 'done' && kidsOf(p).some((k) => !isDone(k.stage))) toast(`${p.code} will move to ${gLabel(g)} once its Shorts are done. Open it to complete it anyway.`, 'warning');
+          if (!isCustom() && g.key === 'production' && PRE_EDIT.includes(p.stage)) toast(p.planned_editor ? 'Handed to ' + name(p.planned_editor) : 'Ready to edit — no editor planned yet', p.planned_editor ? 'success' : 'warning');
           await refresh();
         } catch (er) { fail(er); }
       };
+    });
+  }
+
+  // Choose tags from the workspace's list (admins can add new ones in Settings → Layout).
+  function pickTags(current, onSave) {
+    const all = wsTags();
+    const m = modal({ title: 'Tags', narrow: true,
+      body: all.length ? `<div class="tagpick">${all.map((t) => `<label class="chip tag ${current.includes(t.name) ? 'on' : ''}" style="--tc:${esc(t.color)}"><input type="checkbox" value="${esc(t.name)}" ${current.includes(t.name) ? 'checked' : ''}> ${esc(t.name)}</label>`).join('')}</div>`
+        : '<p class="muted">No tags yet. Admins add them in Settings → Layout.</p>',
+      foot: all.length ? '<button class="btn primary" id="tg-save">Save</button>' : '' });
+    $$('.tagpick input', m.root).forEach((c) => { c.onchange = () => c.parentElement.classList.toggle('on', c.checked); });
+    const sv = $('#tg-save', m.root); if (sv) sv.onclick = (e) => busy(e.currentTarget, async () => { await onSave($$('.tagpick input', m.root).filter((c) => c.checked).map((c) => c.value)); m.close(); });
+  }
+
+  // A new item straight onto the board (no ideation needed).
+  function newItem() {
+    const chans = S.channels;
+    if (!chans.length) { toast(`Add a ${chanWord().toLowerCase()} first in Settings.`, 'warning'); return; }
+    const m = modal({ title: 'New ' + itemWord().toLowerCase(), narrow: true, focus: true,
+      body: `<label class="field"><span>Title</span><input type="text" id="nI-title"></label>
+        <div class="row2"><label class="field"><span>${esc(chanWord())}</span><select id="nI-chan">${sel(chans.map((c) => [c.id, c.name]), S.channel !== 'all' ? S.channel : chans[0].id)}</select></label>
+        <label class="field"><span>Type</span><select id="nI-type">${sel(typeOptions(), itemTypes()[0].name)}</select></label></div>
+        <label class="field"><span>Stage</span><select id="nI-stage">${sel(stages().filter((x) => !stageOff(x)).map((x) => [x, stLabel(x)]), stages()[0])}</select></label>`,
+      foot: '<button class="btn" data-c>Cancel</button><button class="btn primary" id="nI-go">Create</button>' });
+    $('[data-c]', m.root).onclick = m.close;
+    $('#nI-go', m.root).onclick = (e) => busy(e.currentTarget, async () => {
+      const t = $('#nI-title', m.root).value.trim(); if (!t) { toast('Give it a title.', 'warning'); return; }
+      const id = await db.rpc('create_project', { p_channel: $('#nI-chan', m.root).value, p_title: t, p_format: $('#nI-type', m.root).value, p_stage: $('#nI-stage', m.root).value });
+      await loadWork(); m.root.remove(); S.modalOpen = false; toast('Created', 'success'); openProject(id);
     });
   }
 
@@ -794,27 +863,27 @@
       ]);
       const edit = can('projects_edit');
       const isEditor = p.assigned_editor === uid();
-      const si = STAGES.indexOf(p.stage);
+      const si = stages().indexOf(p.stage);
       const latestRound = adjustments.length ? adjustments[0].round : 0;
       const adj = adjustments.filter((a) => a.round === latestRound);
       const kids = S.projects.filter((x) => x.parent_id === p.id);
       const folder = p.drive_folder_url;
-      const steps = STAGES.filter((s) => s !== 'Completed' && (!stageOff(s) || s === p.stage) && (s !== 'Awaiting Shorts' || kids.length || p.stage === s));
+      const steps = stages().filter((s) => s !== 'Completed' && (!stageOff(s) || s === p.stage) && (s !== 'Awaiting Shorts' || kids.length || p.stage === s));
       m.body.innerHTML = `
-        ${p.paused ? '<div class="notice">This project is paused while it\'s back in ideation.</div>' : `<ol class="stage-steps" style="grid-template-columns:repeat(${steps.length},minmax(0,1fr))">${steps.map((s) => { const k = STAGES.indexOf(s); return `<li class="${k < si ? 'done' : k === si ? 'cur' : ''}">${esc(stLabel(s))}</li>`; }).join('')}</ol>`}
-        ${edit && !p.paused && PRE_EDIT.includes(p.stage) ? `<div class="handover"><div><b>Footage recorded?</b><div class="muted small">${p.planned_editor ? 'Marking it ready to edit hands it to ' + esc(name(p.planned_editor)) + ' and adds it to their edits.' : 'No editor is planned yet. Pick one on the right first, or it will wait in Editing as unassigned.'}</div></div><button class="btn primary" id="p-handover">${svg('check')} Mark recorded · ready to edit</button></div>` : ''}
+        ${p.paused ? '<div class="notice">This is paused while it\'s back in ideation.</div>' : `<ol class="stage-steps" style="grid-template-columns:repeat(${steps.length},minmax(0,1fr))">${steps.map((s) => { const k = stages().indexOf(s); return `<li class="${k < si ? 'done' : k === si ? 'cur' : ''}">${esc(stLabel(s))}</li>`; }).join('')}</ol>`}
+        ${!isCustom() && edit && !p.paused && PRE_EDIT.includes(p.stage) ? `<div class="handover"><div><b>Footage recorded?</b><div class="muted small">${p.planned_editor ? 'Marking it ready to edit hands it to ' + esc(name(p.planned_editor)) + ' and adds it to their edits.' : 'No editor is planned yet. Pick one on the right first, or it will wait in Editing as unassigned.'}</div></div><button class="btn primary" id="p-handover">${svg('check')} Mark recorded · ready to edit</button></div>` : ''}
         ${p.stage === 'Awaiting Shorts' ? `<div class="handover"><div><b>Waiting for Shorts · ${shortsDone(p)} of ${kidsOf(p).length} done</b><div class="muted small">The edit is approved. It moves to Completed and the scheduler once all its Shorts are done.</div></div>${edit ? '<button class="btn" id="p-force">Complete anyway</button>' : ''}</div>` : ''}
         ${can('review') && p.edit_status === 'pending_review' ? `<div class="handover" style="border-color:var(--attention-border)"><div><b>Ready to review</b><div class="muted small">Submitted ${esc(fmtWhen(p.submitted_at))} by ${esc(name(p.assigned_editor))}</div></div><button class="btn primary" id="p-approve">Approve</button><button class="btn" id="p-adjust">Request adjustments</button></div>` : ''}
         ${adj.length ? `<div class="adj"><h4>Adjustments · round ${latestRound}</h4>${adj.map((a) => `<label><input type="checkbox" data-adj="${esc(a.id)}" ${a.done ? 'checked' : ''} ${isEditor || can('review') ? '' : 'disabled'}> ${esc(a.body)}</label>`).join('')}</div>` : ''}
         <div class="split"><div class="a">
           ${editing ? `<label class="field"><span>Title</span><input type="text" id="p-title" value="${esc(p.title)}"></label>${briefEdit(p.brief)}
-            <label class="field"><span>Notes for the editor</span><textarea id="p-notes" rows="3" placeholder="What the editor needs to know" data-rich>${esc(p.editor_notes || '')}</textarea><div class="ta-preview"></div></label>
+ ${isCustom() ? '' : `<label class="field"><span>Notes for the editor</span><textarea id="p-notes" rows="3" placeholder="What the editor needs to know" data-rich>${esc(p.editor_notes || '')}</textarea><div class="ta-preview"></div></label>`}
             <div class="actions" style="margin:-4px 0 18px"><button class="btn primary" id="p-save">Save changes</button><button class="btn" id="p-cancel">Cancel</button></div>`
           : `<div class="section-label" style="display:flex;align-items:center;margin-top:0">Brief<span class="grow"></span>${edit ? `<button class="btn small" id="p-edit">${svg('edit')}<span>Edit</span></button>` : ''}</div>${briefView(p.brief)}
-            <div class="section-label">Notes for the editor</div><div class="note rich" style="margin-bottom:14px">${p.editor_notes ? rich(p.editor_notes) : '<span class="faint">—</span>'}</div>`}
-          <div class="section-label">Shorts</div>
+            ${isCustom() ? '' : `<div class="section-label">Notes for the editor</div><div class="note rich" style="margin-bottom:14px">${p.editor_notes ? rich(p.editor_notes) : '<span class="faint">—</span>'}</div>`}`}
+          ${isCustom() ? '' : `<div class="section-label">Shorts</div>
           <div class="list" style="margin-bottom:10px">${kids.map((k) => `<button class="item" data-kid="${esc(k.id)}" style="text-align:left;color:inherit;font:inherit"><div class="main"><div class="title"><span class="pid">${esc(k.code)}</span> ${esc(k.title)}</div><div class="sub">${stageChip(stLabel(k.stage))}${k.scheduled_for ? ' · ' + esc(fmtDate(k.scheduled_for)) : ''}</div></div>${esChip(k.edit_status)}</button>`).join('') || '<div class="faint small">No Shorts yet.</div>'}</div>
-          ${edit ? '<button class="btn small" id="p-addshort">' + svg('plus') + ' Add Short</button>' : ''}
+          ${edit ? '<button class="btn small" id="p-addshort">' + svg('plus') + ' Add Short</button>' : ''}`}
           ${(S.taskTypes || []).length || tasksOn(p.id).length ? `<div class="section-label">Tasks</div>
             <div class="list" style="margin-bottom:10px">${tasksOn(p.id).map((tk) => `<button class="item" data-ptask="${esc(tk.id)}" style="text-align:left;color:inherit;font:inherit"><div class="main"><div class="title">${ttChip(tk)} ${esc(tk.title)}</div><div class="sub">${tk.assignee ? esc(name(tk.assignee)) : 'No one yet'}${tk.due_date ? ' · due ' + esc(fmtDate(tk.due_date)) : ''}</div></div>${tStatusChip(tk.status)}</button>`).join('') || '<div class="faint small">No tasks yet.</div>'}</div>
             ${can('tasks_manage') && (S.taskTypes || []).length ? '<button class="btn small" id="p-addtask">' + svg('plus') + ' Add task</button>' : ''}` : ''}
@@ -824,24 +893,28 @@
           <button class="btn" id="p-comment">Comment</button>
         </div><div class="b">
           <div class="panel"><div class="meta-list">
-            <div><span>Channel</span>${chanChip(p.channel_id)}</div>
-            <div><span>Stage</span>${edit && !p.paused ? `<select id="p-stage" style="width:auto">${sel(STAGES.filter((s) => !stageOff(s) || s === p.stage).map((s) => [s, stLabel(s)]), p.stage)}</select>` : esc(stLabel(p.stage))}</div>
+            <div><span>${esc(chanWord())}</span>${chanChip(p.channel_id)}</div>
+            <div><span>Stage</span>${edit && !p.paused ? `<select id="p-stage" style="width:auto">${sel(stages().filter((s) => !stageOff(s) || s === p.stage).map((s) => [s, stLabel(s)]), p.stage)}</select>` : esc(stLabel(p.stage))}</div>
             ${p.edit_status ? `<div><span>Edit</span>${esChip(p.edit_status)}</div>` : ''}
-            <div><span>Format</span>${typeChip(p.format)}</div>
+            <div><span>${isCustom() ? 'Type' : 'Format'}</span>${edit && isCustom() ? `<select id="p-type" class="mini" style="max-width:170px">${sel(typeOptions(), p.format)}</select>` : typeChip(p.format)}</div>
+            ${wsTags().length || (p.tags || []).length ? `<div><span>Tags</span><span class="ptags">${tagChips(p.tags)}${edit ? `<button class="chip tag add" id="p-tags">${(p.tags || []).length ? 'Edit' : '+ Add'}</button>` : ''}</span></div>` : ''}
+            ${isCustom() ? `<div><span>Due</span>${edit ? `<input type="date" id="p-due" value="${esc(p.due_date ? String(p.due_date).slice(0, 10) : '')}" style="width:auto">` : esc(fmtDate(p.due_date) || '—')}</div>
+            ${tabOn('schedule') ? `<div><span>${esc(viewTitle('schedule', 'Scheduler') === 'Scheduler' ? 'Date' : 'Date')}</span>${edit ? `<input type="date" id="p-sched" value="${esc(p.scheduled_for ? String(p.scheduled_for).slice(0, 10) : '')}" style="width:auto">` : esc(fmtDate(p.scheduled_for) || '—')}</div>` : ''}
+            ${p.date_completed ? `<div><span>Finished</span>${esc(fmtDate(p.date_completed))}</div>` : ''}` : `
             <div><span>Record date</span>${edit ? `<input type="date" id="p-rec" value="${esc(p.record_date || '')}" style="width:auto">` : esc(fmtDate(p.record_date) || '—')}</div>
-            ${DONE.includes(p.stage) ? `<div><span>Goes live</span>${p.uploaded_on ? `<span style="color:var(--success)">Live ${esc(fmtDate(p.uploaded_on))}</span>` : p.scheduled_for ? esc(fmtDate(p.scheduled_for)) : '<span class="faint">Not scheduled</span>'}</div>` : ''}
+            ${isDone(p.stage) ? `<div><span>Goes live</span>${p.uploaded_on ? `<span style="color:var(--success)">Live ${esc(fmtDate(p.uploaded_on))}</span>` : p.scheduled_for ? esc(fmtDate(p.scheduled_for)) : '<span class="faint">Not scheduled</span>'}</div>` : ''}
             ${p.youtube_url ? `<div><span>YouTube</span><a href="${esc(p.youtube_url)}" target="_blank" rel="noopener">▶ Watch</a></div>` : ''}
             ${!p.parent_id && can('payments_edit') && !p.payment_id ? `<div><span>Pay in</span><select id="p-paymonth" class="mini" style="max-width:170px">${sel(payMonthOptions(p), p.pay_month || '')}</select></div>` : ''}
-            <div><span>Edit due</span>${edit ? `<input type="date" id="p-due" value="${esc(p.due_date || '')}" style="width:auto">` : esc(fmtDate(p.due_date) || '—')}</div>
+            <div><span>Edit due</span>${edit ? `<input type="date" id="p-due" value="${esc(p.due_date || '')}" style="width:auto">` : esc(fmtDate(p.due_date) || '—')}</div>`}
             <div><span>Drive folder</span>${folder ? `<a href="${esc(folder)}" target="_blank" rel="noopener">${svg('folder')} Open</a>` : `<span class="faint">${chan(p.channel_id).extras && chan(p.channel_id).extras.drive_folder_id ? 'Being created…' : 'Not linked'}</span>`}</div>
           </div>${edit ? `<label class="field" style="margin:12px 0 0"><span>Drive folder link</span><input type="text" id="p-folder" value="${esc(folder || '')}" placeholder="https://drive.google.com/…"></label>` : ''}</div>
-          <div class="panel"><h3>Editor</h3>
+          ${isCustom() ? '' : `<div class="panel"><h3>Editor</h3>
             <div class="small" style="margin-bottom:8px">${editorLine(p)}${!p.assigned_editor && p.planned_editor ? '<div class="faint small" style="margin-top:4px">Not visible to them until it\'s ready to edit.</div>' : ''}</div>
             ${can('editing_manage') ? `<label class="field" style="margin:0"><span>${PRE_EDIT.includes(p.stage) ? 'Planned editor' : 'Editor'}</span><select id="p-editor">${sel(memberOptions(), p.assigned_editor || p.planned_editor || '')}</select></label>` : ''}
-          </div>
-          ${edit && !p.paused ? `<div class="panel"><h3>Move</h3><label class="field"><span>Move back to ideation</span><select id="p-pausecol">${sel(ideaCols(), 'new')}</select></label><button class="btn" id="p-pause" style="width:100%;color:var(--attention);border-color:var(--attention-border)">Move back to ideation</button>
-            <div class="faint small" style="margin-top:8px">Keeps ${esc(p.code)}, its editor row and folder, and takes it out of the editor's list.</div>
-            ${DONE.includes(p.stage) ? '<button class="btn" id="p-archive" style="width:100%;margin-top:10px">Archive project</button>' : ''}</div>` : ''}
+          </div>`}
+          ${edit && !p.paused ? `<div class="panel"><h3>Move</h3>${tabOn('ideation') ? `<label class="field"><span>Move back to ideation</span><select id="p-pausecol">${sel(ideaCols(), 'new')}</select></label><button class="btn" id="p-pause" style="width:100%;color:var(--attention);border-color:var(--attention-border)">Move back to ideation</button>
+            <div class="faint small" style="margin-top:8px">${isCustom() ? `Keeps ${esc(p.code)} and brings it back here when it's sent again.` : `Keeps ${esc(p.code)}, its editor row and folder, and takes it out of the editor's list.`}</div>` : ''}
+            ${isDone(p.stage) ? `<button class="btn" id="p-archive" style="width:100%;margin-top:10px">Archive</button>` : ''}</div>` : ''}
           <div class="panel"><h3>Activity</h3><div class="log">${activity.map(activityText).join('<br>') || 'No activity yet.'}</div></div>
         </div></div>`;
       const b = m.body;
@@ -852,6 +925,9 @@
       const pe = $('#p-edit', b); if (pe) pe.onclick = () => { editing = true; draw().catch(fail); };
       const pc = $('#p-cancel', b); if (pc) pc.onclick = () => { editing = false; draw().catch(fail); };
       // Dates and the folder link save as soon as they change.
+      const pty = $('#p-type', b); if (pty) pty.onchange = async () => { try { await db.update('projects', { id }, { format: pty.value }); toast('Saved', 'success'); await reload(); } catch (e) { fail(e); } };
+      const psc = $('#p-sched', b); if (psc) psc.onchange = async () => { try { await db.rpc('schedule_project', { p_project: id, p_date: psc.value || null, p_time: null }); toast('Saved', 'success'); await loadWork(); } catch (e) { fail(e); } };
+      const ptg = $('#p-tags', b); if (ptg) ptg.onclick = () => pickTags(p.tags || [], async (tags) => { await db.update('projects', { id }, { tags }); await reload(); });
       [['#p-rec', 'record_date'], ['#p-due', 'due_date'], ['#p-folder', 'drive_folder_url']].forEach(([sel3, col]) => {
         const x = $(sel3, b); if (!x) return;
         x.onchange = async () => { try { await db.update('projects', { id }, { [col]: x.value.trim() || null }); toast('Saved', 'success'); await loadWork(); } catch (e) { fail(e); } };
@@ -870,7 +946,7 @@
       });
       $$('[data-adj]', b).forEach((c) => { c.onchange = async () => { try { await db.rpc('toggle_adjustment', { p_adjustment: c.dataset.adj, p_done: c.checked }); } catch (e) { fail(e); c.checked = !c.checked; } }; });
       on('#p-save', async () => {
-        await db.update('projects', { id }, { title: $('#p-title', b).value.trim() || p.title, brief: readBrief(b), editor_notes: $('#p-notes', b).value.trim() || null });
+        await db.update('projects', { id }, { title: $('#p-title', b).value.trim() || p.title, brief: readBrief(b), editor_notes: $('#p-notes', b) ? ($('#p-notes', b).value.trim() || null) : p.editor_notes });
         editing = false; toast('Saved', 'success'); await reload();
       });
       const st = $('#p-stage', b); if (st) st.onchange = async () => { try { await db.rpc('set_project_stage', { p_project: id, p_stage: st.value }); await reload(); } catch (e) { fail(e); } };
@@ -933,7 +1009,7 @@
   function viewEditing(main) {
     const ps = S.projects.filter((p) => inChannel(p) && !p.paused);
     const review = ps.filter((p) => p.edit_status === 'pending_review');
-    const unassigned = ps.filter((p) => !PRE_EDIT.includes(p.stage) && !p.assigned_editor && !DONE.includes(p.stage) && p.stage !== 'Awaiting Shorts');
+    const unassigned = ps.filter((p) => !PRE_EDIT.includes(p.stage) && !p.assigned_editor && !isDone(p.stage) && p.stage !== 'Awaiting Shorts');
     const coming = ps.filter((p) => PRE_EDIT.includes(p.stage) && p.planned_editor);
     const editors = Array.from(new Set(ps.filter((p) => p.assigned_editor && p.edit_status && p.edit_status !== 'complete').map((p) => p.assigned_editor)));
     const row = (p, extra) => `<div class="item" style="cursor:default"><div class="main"><div class="title"><span class="pid">${esc(p.code)}</span> ${esc(p.title)}</div><div class="sub">${chanChip(p.channel_id)} ${extra || ''}</div></div>
@@ -1074,7 +1150,7 @@
           ${commentBox('tk-cmt')}<button class="btn" id="tk-comment">Comment</button>
         </div><div class="b">
           <div class="panel"><div class="meta-list">
-            ${p ? `<div><span>Video</span><button class="linklike" id="tk-proj"><span class="pid">${esc(p.code)}</span> ${esc(p.title)}</button></div><div><span>Channel</span>${chanChip(p.channel_id)}</div><div><span>Format</span>${typeChip(p.format)}</div>${p.scheduled_for ? `<div><span>Goes live</span>${esc(fmtDate(p.scheduled_for))}</div>` : ''}${p.drive_folder_url ? `<div><span>Drive folder</span><a href="${esc(p.drive_folder_url)}" target="_blank" rel="noopener">${svg('folder')} Open</a></div>` : ''}` : ''}
+            ${p ? `<div><span>${esc(itemWord())}</span><button class="linklike" id="tk-proj"><span class="pid">${esc(p.code)}</span> ${esc(p.title)}</button></div><div><span>${esc(chanWord())}</span>${chanChip(p.channel_id)}</div><div><span>Type</span>${typeChip(p.format)}</div>${p.scheduled_for ? `<div><span>Goes live</span>${esc(fmtDate(p.scheduled_for))}</div>` : ''}${p.drive_folder_url ? `<div><span>Drive folder</span><a href="${esc(p.drive_folder_url)}" target="_blank" rel="noopener">${svg('folder')} Open</a></div>` : ''}` : ''}
             <div><span>Done by</span>${mgr ? `<select id="tk-who" class="mini" style="max-width:170px">${sel([['', 'No one yet']].concat(everyone.map((u) => [u, name(u)])), t.assignee || '')}</select>` : (t.assignee ? who(t.assignee) : '<span class="faint">No one yet</span>')}</div>
             <div><span>Due</span>${mgr ? `<input type="date" id="tk-due" value="${esc(t.due_date ? String(t.due_date).slice(0, 10) : '')}">` : esc(fmtDate(t.due_date) || '—')}</div>
             ${(mgr || can('payments_view')) && (t.amount != null || tt.pay_rate) ? `<div><span>Pay</span>${money(t.amount != null ? t.amount : (p && p.format === 'Short' && tt.pay_rate_short != null ? tt.pay_rate_short : tt.pay_rate))}${t.payment_id ? ' <span class="faint small">paid</span>' : ''}</div>` : ''}
@@ -1128,7 +1204,7 @@
     if (!S.schedView) S.schedView = innerWidth < 700 ? 'list' : 'month';
     if (!S.schedDate) S.schedDate = today();
     const v = S.schedView, at = S.schedDate;
-    main.innerHTML = topbar(viewTitle('schedule', 'Scheduler'), edit ? `<button class="btn" id="s-add">${svg('plus')}<span>Other upload</span></button>` : '') + chanBar() + '<div id="sched"><div class="loading"><div class="spinner"></div></div></div>';
+    main.innerHTML = topbar(viewTitle('schedule', 'Scheduler'), edit && !isCustom() ? `<button class="btn" id="s-add">${svg('plus')}<span>Other upload</span></button>` : '') + chanBar() + '<div id="sched"><div class="loading"><div class="spinner"></div></div></div>';
     bindChanBar(main);
     const addBtn = $('#s-add', main); if (addBtn) addBtn.onclick = () => editSchedule(null);
     const [all, entries] = await Promise.all([
@@ -1138,15 +1214,16 @@
     const box = $('#sched', main); if (!box) return;
     const proj = all.filter((p) => !p.paused && inChannel(p));
     const blocks = proj.map((p) => {
-      const date = p.uploaded_on || p.scheduled_for || (p.archived && p.main_upload_date) || null;
-      if (!date || !(DONE.includes(p.stage) || p.uploaded_on || p.archived)) return null;
+      const cu = isCustom();
+      const date = p.uploaded_on || p.scheduled_for || (cu ? null : (p.archived && p.main_upload_date)) || null;
+      if (!date || !(cu || isDone(p.stage) || p.uploaded_on || p.archived)) return null;
       return { key: 'p:' + p.id, p, date: String(date).slice(0, 10), time: p.scheduled_time, type: p.format, code: p.code, title: p.title, chan: p.channel_id,
-        live: !!p.uploaded_on || p.stage === 'Completed' || (p.archived && !p.scheduled_for), match: p.upload_match && p.upload_match.video_id ? p.upload_match : null,
+        live: cu ? isDone(p.stage) : (!!p.uploaded_on || p.stage === 'Completed' || (p.archived && !p.scheduled_for)), match: p.upload_match && p.upload_match.video_id ? p.upload_match : null,
         parent: p.parent_id ? all.find((x) => x.id === p.parent_id) : null };
     }).filter(Boolean).concat(entries.filter((e) => e.upload_date && (S.channel === 'all' || e.channel_id === S.channel) && !(e.project_id && all.some((p) => p.id === e.project_id && (p.scheduled_for || p.uploaded_on))))
       .map((e) => ({ key: 'e:' + e.id, e, date: String(e.upload_date).slice(0, 10), type: e.kind === 'Short' ? 'Short' : 'Long', title: e.label, chan: e.channel_id, live: e.upload_status === 'Uploaded' })));
     blocks.sort((a, b) => (a.time || '99').localeCompare(b.time || '99') || String(a.code || '').localeCompare(String(b.code || ''), undefined, { numeric: true }));
-    const tray = proj.filter((p) => DONE.includes(p.stage) && !p.scheduled_for && !p.uploaded_on && !p.archived)
+    const tray = proj.filter((p) => (isCustom() ? !isDone(p.stage) : isDone(p.stage)) && !p.scheduled_for && !p.uploaded_on && !p.archived)
       .sort((a, b) => String(a.date_completed || '').localeCompare(String(b.date_completed || '')) || a.code.localeCompare(b.code, undefined, { numeric: true }));
     Object.assign(SCHED, { blocks, tray, all, entries });
     const onDay = (d) => blocks.filter((b) => b.date === d);
@@ -1183,9 +1260,9 @@
         <span class="grow"></span>
         <div class="seg">${[['month', 'Month'], ['week', 'Week'], ['list', 'List']].map(([k, l]) => `<button class="${v === k ? 'active' : ''}" data-sv="${k}">${l}</button>`).join('')}</div></div>
       <div class="sched-wrap"><div class="sched-main">${body}
-        <div class="sched-legend">${Object.keys(Object.assign({}, DEFAULT_TYPE_COLORS, wsSet().type_colors || {})).map((t) => `<span><i style="background:${esc(typeColor(t))}"></i>${esc(t)}</span>`).join('')}<span>${svg('check')} Live</span><span><b class="sb-q">?</b> Found on YouTube, needs a check</span></div></div>
+        <div class="sched-legend">${Object.keys(Object.assign({}, DEFAULT_TYPE_COLORS, wsSet().type_colors || {})).map((t) => `<span><i style="background:${esc(typeColor(t))}"></i>${esc(t)}</span>`).join('')}<span>${svg('check')} ${isCustom() ? 'Finished' : 'Live'}</span>${isCustom() ? '' : '<span><b class="sb-q">?</b> Found on YouTube, needs a check</span>'}</div></div>
         <aside class="sched-tray"><div class="tray-h"><b>To schedule</b><span class="n">${tray.length}</span></div>
-          ${tray.map(trayItem).join('') || '<div class="faint small" style="padding:4px 2px">Finished videos and Shorts show up here.</div>'}
+          ${tray.map(trayItem).join('') || `<div class="faint small" style="padding:4px 2px">${isCustom() ? 'Open items without a date show up here.' : 'Finished videos and Shorts show up here.'}</div>`}
           ${edit && tray.length ? '<div class="faint small" style="margin-top:8px">Drag one onto a day, or tap it to pick a date.</div>' : ''}</aside></div>`;
 
     const go = (fn) => { fn(); render(); };
@@ -1241,7 +1318,8 @@
     const d10 = (v) => (v ? String(v).slice(0, 10) : null);
     const p = Object.assign({}, p0, { scheduled_for: d10(p0.scheduled_for), uploaded_on: d10(p0.uploaded_on) });
     const edit = can('schedule_edit') || can('projects_edit');
-    const live = !!p.uploaded_on || p.stage === 'Completed';
+    const cu = isCustom();
+    const live = !cu && (!!p.uploaded_on || p.stage === 'Completed');
     const match = p.upload_match && p.upload_match.video_id ? p.upload_match : null;
     const parent = p.parent_id ? SCHED.all.find((x) => x.id === p.parent_id) : null;
     const m = modal({ title: p.code + ' · ' + p.title, narrow: true,
@@ -1249,10 +1327,11 @@
         ${match ? `<div class="handover" style="border-color:var(--attention-border)"><div><b>Found on YouTube</b><div class="small">"${esc(match.title)}" went live ${esc(fmtDate(match.published))}${match.reason ? ` <span class="faint">· ${esc(match.reason)}</span>` : ''}</div><a class="small" href="${esc(match.url)}" target="_blank" rel="noopener">▶ Open it</a></div>${edit ? '<button class="btn primary" id="b-yes">Yes, that\'s it</button><button class="btn" id="b-no">Not this one</button>' : ''}</div>` : ''}
         ${tasksOn(p.id).length ? `<div class="list" style="margin-bottom:12px">${tasksOn(p.id).map((tk) => `<button class="item" data-btask="${esc(tk.id)}" style="text-align:left;color:inherit;font:inherit"><div class="main"><div class="title">${ttChip(tk)} ${tk.assignee ? esc(name(tk.assignee)) : 'No one yet'}</div></div>${tStatusChip(tk.status)}</button>`).join('')}</div>` : ''}
         ${live ? `<div class="notice" style="border-color:#2f6b4d">${svg('check')} Live${p.uploaded_on ? ' since ' + esc(fmtDate(p.uploaded_on)) : ''}${p.youtube_url ? ` · <a href="${esc(p.youtube_url)}" target="_blank" rel="noopener">Watch on YouTube</a>` : ''}</div>` : ''}
-        ${edit && !live ? `<div class="row2"><label class="field"><span>Goes live on</span><input type="date" id="b-date" value="${esc(p.scheduled_for || '')}"></label><label class="field"><span>Time (optional)</span><input type="time" id="b-time" value="${esc(p.scheduled_time ? String(p.scheduled_time).slice(0, 5) : '')}"></label></div>`
+        ${cu && isDone(p.stage) ? `<div class="notice" style="border-color:#2f6b4d">${svg('check')} Finished${p.date_completed ? ' ' + esc(fmtDate(p.date_completed)) : ''}</div>` : ''}
+        ${edit && !live ? `<div class="row2"><label class="field"><span>${cu ? 'Date' : 'Goes live on'}</span><input type="date" id="b-date" value="${esc(p.scheduled_for || '')}"></label><label class="field"><span>Time (optional)</span><input type="time" id="b-time" value="${esc(p.scheduled_time ? String(p.scheduled_time).slice(0, 5) : '')}"></label></div>`
           : !live ? `<p class="muted">${p.scheduled_for ? 'Scheduled for ' + esc(fmtDate(p.scheduled_for)) : 'Not scheduled yet.'}</p>` : ''}
-        ${edit && !live ? `<details class="mark-live"><summary>Already live? Mark it uploaded</summary><div class="row2" style="margin-top:10px"><label class="field"><span>Went live on</span><input type="date" id="b-live" value="${esc(p.scheduled_for && p.scheduled_for <= today() ? p.scheduled_for : today())}"></label><label class="field"><span>YouTube link (optional)</span><input type="text" id="b-url" value="${esc(p.youtube_url || '')}"></label></div><button class="btn primary" id="b-mark">${svg('check')} Mark uploaded</button></details>` : ''}`,
-      foot: `<button class="btn" id="b-open">Open project</button><span class="grow"></span>${edit && live ? '<button class="btn" id="b-unlive">Mark not uploaded</button>' : ''}${edit && !live && p.scheduled_for ? '<button class="btn" id="b-unsched">Unschedule</button>' : ''}${edit && !live ? '<button class="btn primary" id="b-save">Save date</button>' : ''}` });
+        ${edit && !live && !cu ? `<details class="mark-live"><summary>Already live? Mark it uploaded</summary><div class="row2" style="margin-top:10px"><label class="field"><span>Went live on</span><input type="date" id="b-live" value="${esc(p.scheduled_for && p.scheduled_for <= today() ? p.scheduled_for : today())}"></label><label class="field"><span>YouTube link (optional)</span><input type="text" id="b-url" value="${esc(p.youtube_url || '')}"></label></div><button class="btn primary" id="b-mark">${svg('check')} Mark uploaded</button></details>` : ''}`,
+      foot: `<button class="btn" id="b-open">Open ${esc(itemWord().toLowerCase())}</button><span class="grow"></span>${edit && live && !cu ? '<button class="btn" id="b-unlive">Mark not uploaded</button>' : ''}${edit && !live && p.scheduled_for ? '<button class="btn" id="b-unsched">Unschedule</button>' : ''}${edit && !live ? '<button class="btn primary" id="b-save">Save date</button>' : ''}` });
     const on = (id, fn) => { const el = $(id, m.root); if (el) el.onclick = (e) => busy(e.currentTarget, async () => { await fn(); await loadWork(); }); };
     $('#b-open', m.root).onclick = () => { m.root.remove(); S.modalOpen = false; openProject(p.id); };
     $$('[data-btask]', m.root).forEach((x) => { x.onclick = () => { m.root.remove(); S.modalOpen = false; openTask(x.dataset.btask); }; });
@@ -1290,7 +1369,8 @@
   async function viewPayments(main) {
     const paidTypes = (S.taskTypes || []).filter((t) => Number(t.pay_rate) > 0 || Number(t.pay_rate_short) > 0);
     if (S.payView !== 'editing' && !paidTypes.some((t) => t.id === S.payView)) S.payView = 'editing';
-    const paySeg = paidTypes.length ? `<div class="seg" style="margin-bottom:14px">${[['editing', 'Editing']].concat(paidTypes.map((t) => [t.id, t.name])).map(([k, l]) => `<button class="${S.payView === k ? 'active' : ''}" data-pv="${k}">${esc(l)}</button>`).join('')}</div>` : '';
+    if (isCustom() && S.payView === 'editing' && paidTypes.length) S.payView = paidTypes[0].id;
+    const paySeg = paidTypes.length ? `<div class="seg" style="margin-bottom:14px">${(isCustom() ? [] : [['editing', 'Editing']]).concat(paidTypes.map((t) => [t.id, t.name])).map(([k, l]) => `<button class="${S.payView === k ? 'active' : ''}" data-pv="${k}">${esc(l)}</button>`).join('')}</div>` : '';
     const bindSeg = () => $$('[data-pv]', main).forEach((b) => { b.onclick = () => { S.payView = b.dataset.pv; render(); }; });
     if (S.payView !== 'editing') return viewTaskPayments(main, taskType(S.payView), paySeg, bindSeg);
     const edit = can('payments_edit');
@@ -1339,7 +1419,7 @@
     box.innerHTML = `<div class="stats"><div class="stat"><div class="k">To pay</div><div class="v">${money(owed)}</div></div><div class="stat"><div class="k">Paid in ${year}</div><div class="v">${money(thisYear)}</div></div><div class="stat"><div class="k">Paid in total</div><div class="v">${money(total)}</div></div><div class="stat"><div class="k">Payments</div><div class="v">${rows.length}</div></div></div>
       ${months.map(section).join('')}
       ${waiting.length ? `<div class="panel"><h3>Waiting for Shorts · ${waiting.length}</h3><div class="faint small" style="margin:-6px 0 10px">Approved videos whose Shorts aren't all done yet. They're paid in the month the whole package completes, or pick a month to pay them now.</div>
-        <div class="list">${waiting.map((p) => `<div class="item" style="cursor:default"><div class="main"><div class="title"><span class="pid">${esc(p.code)}</span> ${esc(p.title)}</div><div class="sub">${kids(p.id) ? projs.filter((k) => k.parent_id === p.id && DONE.includes(k.stage)).length + ' of ' + kids(p.id) + ' Shorts done' : ''} · ${money(due(p))}</div></div>${edit ? `<select class="mini" data-pm="${p.id}" aria-label="Pay in month" style="width:auto">${sel(payMonthOptions(p), '')}</select>` : ''}</div>`).join('')}</div></div>` : ''}
+        <div class="list">${waiting.map((p) => `<div class="item" style="cursor:default"><div class="main"><div class="title"><span class="pid">${esc(p.code)}</span> ${esc(p.title)}</div><div class="sub">${kids(p.id) ? projs.filter((k) => k.parent_id === p.id && isDone(k.stage)).length + ' of ' + kids(p.id) + ' Shorts done' : ''} · ${money(due(p))}</div></div>${edit ? `<select class="mini" data-pm="${p.id}" aria-label="Pay in month" style="width:auto">${sel(payMonthOptions(p), '')}</select>` : ''}</div>`).join('')}</div></div>` : ''}
       <div class="section-label">Payment history</div>
       <div class="panel scroll-x" style="padding:0"><table class="table"><thead><tr><th>Period</th><th class="num">Videos</th><th class="num">Amount</th><th>Status</th><th>Paid on</th><th>Reference</th><th>PDF</th><th>Notes</th></tr></thead><tbody>
       ${rows.map((r) => `<tr data-pay="${r.id}" style="${edit ? 'cursor:pointer' : ''}"><td><b>${esc(r.period)}</b></td><td class="num">${esc(r.project_count ?? '')}</td>
@@ -1570,7 +1650,7 @@
       if (e.target.closest('input')) return;
       const p = rows.find((x) => x.id === tr.dataset.arc);
       const m = modal({ title: p.code + ' · ' + p.title, body: `<dl class="kv">
-        <dt>Channel</dt><dd>${chanChip(p.channel_id)}</dd><dt>Description</dt><dd>${rich(p.description || (p.brief || {}).idea || '—')}</dd><dt>Goal</dt><dd>${esc(p.goal || '—')}</dd>
+        <dt>${esc(chanWord())}</dt><dd>${chanChip(p.channel_id)}</dd><dt>Description</dt><dd>${rich(p.description || (p.brief || {}).idea || '—')}</dd><dt>Goal</dt><dd>${esc(p.goal || '—')}</dd>
         <dt>Recorded</dt><dd>${esc(fmtDate(p.record_date) || '—')}</dd><dt>Completed</dt><dd>${esc(fmtDate(p.date_completed) || '—')}</dd>
         <dt>Main upload</dt><dd>${esc(fmtDate(p.main_upload_date) || '—')}</dd><dt>Final upload</dt><dd>${esc(fmtDate(p.final_upload_date) || '—')}</dd>
         <dt>Shorts</dt><dd>${esc(p.shorts_planned ?? '—')}</dd><dt>Payment</dt><dd>${esc(p.payment_month || '—')} ${p.amount_due != null ? '· ' + money(p.amount_due) : ''}</dd>
@@ -1803,7 +1883,7 @@
 
   // ------------------------------------------------------------------ settings
   async function viewSettings(main) {
-    const tabs = [['workspace', 'Workspace and channels'], ['people', 'People'], ['roles', 'Roles and automations'], ['layout', 'Layout']].concat(S.access.app_owner ? [['workspaces', 'Workspaces']] : []);
+    const tabs = [['workspace', 'Workspace and ' + chanWord(true).toLowerCase()], ['people', 'People'], ['roles', 'Roles and automations'], ['layout', 'Layout']].concat(S.access.app_owner ? [['workspaces', 'Workspaces']] : []);
     if (!tabs.some(([k]) => k === S.settingsTab)) S.settingsTab = 'workspace';
     main.innerHTML = topbar('Settings') + `<div class="seg" style="margin-bottom:16px;flex-wrap:wrap">${tabs.map(([k, l]) => `<button class="${S.settingsTab === k ? 'active' : ''}" data-st="${k}">${esc(l)}</button>`).join('')}</div><div id="set"></div>`;
     $$('[data-st]', main).forEach((b) => { b.onclick = () => { S.settingsTab = b.dataset.st; render(); }; });
@@ -1816,16 +1896,19 @@
   }
 
   // ------------------------------------------------------------------ settings: job roles, task types, automations
-  const TRIGGERS = [['stage', 'A video moves to a stage'], ['edit_approved', 'An edit is approved'], ['uploaded', 'A video goes live'],
+  const VIDEO_TRIGGERS = [['stage', 'A video moves to a stage'], ['edit_approved', 'An edit is approved'], ['uploaded', 'A video goes live'],
     ['created', 'A video is added to the pipeline'], ['task_review', 'A task is submitted for review'], ['task_done', 'A task is done']];
-  const ACTIONS = [['create_task', 'Create a task'], ['notify', 'Send a Discord alert'], ['move_stage', 'Move the video to a stage']];
-  const stageOpts = () => [['@done', 'Completed (ready to schedule)']].concat(STAGES.filter((s) => !stageOff(s)).map((s) => [s, stLabel(s)]));
+  const CUSTOM_TRIGGERS = [['stage', 'An item moves to a stage'], ['created', 'An item is added'], ['task_review', 'A task is submitted for review'], ['task_done', 'A task is done']];
+  const TRIGGERS = VIDEO_TRIGGERS.concat([['created', ''], ['stage', '']]);
+  const triggers = () => isCustom() ? CUSTOM_TRIGGERS : VIDEO_TRIGGERS;
+  const ACTIONS = [['create_task', 'Create a task'], ['notify', 'Send a Discord alert'], ['move_stage', 'Move it to a stage']];
+  const stageOpts = () => [['@done', isCustom() ? 'Any finished stage' : 'Completed (ready to schedule)']].concat(stages().filter((s) => !stageOff(s)).map((s) => [s, stLabel(s)]));
   function describeAutomation(a) {
     const tg = a.trigger || {};
-    let when = (TRIGGERS.find((x) => x[0] === tg.type) || [0, tg.type])[1];
-    if (tg.type === 'stage') when = `A video reaches ${tg.stage === '@done' ? 'Completed' : stLabel(tg.stage || '')}`;
+    let when = (triggers().find((x) => x[0] === tg.type) || [0, tg.type])[1];
+    if (tg.type === 'stage') when = `${isCustom() ? 'An item' : 'A video'} reaches ${tg.stage === '@done' ? (isCustom() ? 'a finished stage' : 'Completed') : stLabel(tg.stage || '')}`;
     if (['task_review', 'task_done'].includes(tg.type) && tg.task_type_id) when = when.replace('A task', 'A ' + taskType(tg.task_type_id).name + ' task');
-    const only = [tg.format && tg.format !== 'any' ? tg.format + ' videos' : '', tg.channel_id ? chan(tg.channel_id).name : ''].filter(Boolean).join(', ');
+    const only = [tg.format && tg.format !== 'any' ? (isCustom() ? tg.format : tg.format + ' videos') : '', tg.channel_id ? chan(tg.channel_id).name : ''].filter(Boolean).join(', ');
     const then = (a.actions || []).map((x) => x.type === 'create_task' ? `create a ${taskType(x.task_type_id).name} task${x.assignee ? ' for ' + name(x.assignee) : (taskType(x.task_type_id).role_id ? ' for the ' + ((roleById(taskType(x.task_type_id).role_id) || {}).name || 'role') : '')}${x.due_days ? ', due in ' + x.due_days + ' day' + (x.due_days == 1 ? '' : 's') : ''}`
       : x.type === 'notify' ? 'send a Discord alert' : x.type === 'move_stage' ? 'move it to ' + (x.stage === '@done' ? 'Completed' : stLabel(x.stage)) : x.type).join(', then ');
     return `<b>When</b> ${esc(when)}${only ? ` <span class="faint">(${esc(only)})</span>` : ''} <b>→</b> ${esc(then || 'nothing yet')}`;
@@ -1907,13 +1990,13 @@
       const tg = a.trigger;
       m.body.innerHTML = `<label class="field"><span>Name</span><input type="text" id="au-name" value="${esc(a.name)}" placeholder="e.g. Thumbnail when a video is completed"></label>
         <div class="auto-box"><div class="auto-h">${svg('bolt')} When</div>
-          <div class="row2"><label class="field"><span>This happens</span><select id="au-trig">${sel(TRIGGERS, tg.type)}</select></label>
+          <div class="row2"><label class="field"><span>This happens</span><select id="au-trig">${sel(triggers(), tg.type)}</select></label>
           ${tg.type === 'stage' ? `<label class="field"><span>Stage</span><select id="au-stage">${sel(stageOpts(), tg.stage || '@done')}</select></label>` : ['task_review', 'task_done'].includes(tg.type) ? `<label class="field"><span>Task type</span><select id="au-ttype">${sel([['', 'Any task']].concat(types.map((x) => [x.id, x.name])), tg.task_type_id || '')}</select></label>` : '<div></div>'}</div>
-          <div class="row2"><label class="field"><span>Only for</span><select id="au-format">${sel([['any', 'Videos and Shorts'], ['Long', 'Long videos only'], ['Short', 'Shorts only']], tg.format || 'any')}</select></label>
-          <label class="field"><span>Channel</span><select id="au-chan">${sel([['', 'Any channel']].concat(S.channels.map((c) => [c.id, c.name])), tg.channel_id || '')}</select></label></div></div>
+          <div class="row2"><label class="field"><span>Only for</span><select id="au-format">${sel(isCustom() ? [['any', 'Any type']].concat(itemTypes().map((t) => [t.name, t.name + ' only'])) : [['any', 'Videos and Shorts'], ['Long', 'Long videos only'], ['Short', 'Shorts only']], tg.format || 'any')}</select></label>
+          <label class="field"><span>${esc(chanWord())}</span><select id="au-chan">${sel([['', 'Any ' + chanWord().toLowerCase()]].concat(S.channels.map((c) => [c.id, c.name])), tg.channel_id || '')}</select></label></div></div>
         <div class="auto-box"><div class="auto-h">Then</div>
           ${a.actions.map((x, i) => `<div class="auto-act"><div class="row2"><label class="field"><span>Do this</span><select data-at="${i}">${sel(ACTIONS, x.type)}</select></label>
-            ${x.type === 'create_task' ? `<label class="field"><span>Task type</span><select data-att="${i}">${sel(types.map((y) => [y.id, y.name]), x.task_type_id || '')}</select></label>` : x.type === 'move_stage' ? `<label class="field"><span>Stage</span><select data-ast="${i}">${sel(STAGES.map((y) => [y, stLabel(y)]), x.stage || 'Ready to Upload')}</select></label>` : '<div></div>'}</div>
+            ${x.type === 'create_task' ? `<label class="field"><span>Task type</span><select data-att="${i}">${sel(types.map((y) => [y.id, y.name]), x.task_type_id || '')}</select></label>` : x.type === 'move_stage' ? `<label class="field"><span>Stage</span><select data-ast="${i}">${sel(stages().map((y) => [y, stLabel(y)]), x.stage || stages()[0])}</select></label>` : '<div></div>'}</div>
             ${x.type === 'create_task' ? `<div class="row2"><label class="field"><span>Give it to</span><select data-aw="${i}">${sel([['', taskType(x.task_type_id).role_id ? 'Someone in the ' + ((roleById(taskType(x.task_type_id).role_id) || {}).name || 'role') + ' role' : 'No one (pick later)']].concat(people.map((u) => [u, name(u)])), x.assignee || '')}</select></label>
               <label class="field"><span>Due</span><select data-ad="${i}">${sel([['', 'No due date'], ['0', 'The same day'], ['1', 'Next day'], ['2', 'In 2 days'], ['3', 'In 3 days'], ['5', 'In 5 days'], ['7', 'In a week']], x.due_days == null ? '' : String(x.due_days))}</select></label></div>
               <div class="faint small" style="margin:-6px 0 8px">Only one task of this type is made per video. With a role, it goes to whoever in that role has the fewest open tasks.</div>` : ''}
@@ -1963,21 +2046,43 @@
     let tpl = JSON.parse(JSON.stringify(briefTpl()));
     const colors = Object.assign({}, DEFAULT_TYPE_COLORS, wsSet().type_colors || {});
     const others = S.workspaces.filter((w) => w.id !== S.ws.id);
+    const cu = isCustom();
+    const deep = (x) => JSON.parse(JSON.stringify(x || []));
+    let ctypes = deep(wsSet().types).map((t) => Object.assign(t, { orig: t.name }));
+    let cols = deep(pipeSetup().columns);
+    let stgs = deep(pipeSetup().stages).map((x) => Object.assign(x, { orig: x.name }));
+    let tags = deep(wsTags()).map((t) => Object.assign(t, { orig: t.name }));
+    const row = (inner, i, list, key) => `<div class="tpl-row ly-row">${inner}<button class="btn icon ghost" data-up="${key}|${i}" ${i === 0 ? 'disabled' : ''} aria-label="Move up">${svg('up')}</button><button class="btn icon ghost" data-dn="${key}|${i}" ${i === list.length - 1 ? 'disabled' : ''} aria-label="Move down">${svg('down')}</button><button class="btn icon ghost" data-rm="${key}|${i}" aria-label="Remove">${svg('x')}</button></div>`;
     const draw = () => {
       const tabs = lay.tabs || {};
       box.innerHTML = `<div class="notice">Set this workspace up for what it's used for. Anything left blank keeps its usual name. Changes apply to everyone in ${esc(S.ws.name)}.</div>
       ${others.length ? `<div class="panel"><h3>Start from another workspace</h3><div class="toolbar" style="margin:0"><select id="ly-from">${sel(others.map((w) => [w.id, w.name]), others[0].id)}</select><button class="btn" id="ly-copy">Copy its layout</button><span class="faint small">Copies tabs, names and the idea template. Nothing is saved until you press Save.</span></div></div>` : ''}
-      <div class="panel"><h3>Tabs</h3><div class="ly-grid">${LAYOUT_TABS.map(([k, d]) => `<label class="check"><input type="checkbox" data-tab-on="${k}" ${!(tabs[k] && tabs[k].on === false) ? 'checked' : ''}></label><input type="text" data-tab-label="${k}" value="${esc((tabs[k] && tabs[k].label) || '')}" placeholder="${esc(d)}" aria-label="${esc(d)} tab name">`).join('')}</div>
+      ${cu ? `<div class="panel"><h3>Names</h3><div class="row2"><label class="field"><span>What one piece of work is called</span><input type="text" id="ly-item" value="${esc(lay.item_label || '')}" placeholder="Item"></label>
+        <label class="field"><span>What the groups are called</span><input type="text" id="ly-group" value="${esc(lay.group_label || '')}" placeholder="Group (e.g. Client, Project, Area)"></label></div></div>` : ''}
+      <div class="panel"><h3>Tabs</h3><div class="ly-grid">${LAYOUT_TABS.filter(([k]) => !cu || !['editing', 'myedits', 'finoggin'].includes(k)).map(([k, d]) => `<label class="check"><input type="checkbox" data-tab-on="${k}" ${!(tabs[k] && tabs[k].on === false) ? 'checked' : ''}></label><input type="text" data-tab-label="${k}" value="${esc((tabs[k] && tabs[k].label) || '')}" placeholder="${esc(d)}" aria-label="${esc(d)} tab name">`).join('')}</div>
         <div class="faint small" style="margin-top:8px">Untick a tab to hide it in this workspace. Settings is always there for admins. Some tabs also depend on the person's role.</div></div>
+      ${cu ? `
+      <div class="panel"><h3>Types</h3><div class="faint small" style="margin:-6px 0 12px">The kinds of work in this workspace, each with its colour on cards and in the calendar.</div>
+        <div class="tpl">${ctypes.map((t, i) => row(`<input type="text" data-cy="${i}" value="${esc(t.name)}" placeholder="Type name" aria-label="Type name"><input type="color" data-cyc="${i}" value="${esc(t.color)}" aria-label="Colour" class="ly-color">`, i, ctypes, 'cy')).join('')}</div>
+        <button class="btn small" id="cy-add" style="margin-top:10px">${svg('plus')}<span>Add type</span></button></div>
+      <div class="panel"><h3>Board columns</h3><div class="faint small" style="margin:-6px 0 12px">The columns on the board. Tick "finished" for columns where the work counts as done (this sets the finished date and triggers "finished" automations).</div>
+        <div class="tpl">${cols.map((c, i) => row(`<input type="text" data-cl="${i}" value="${esc(c.label)}" placeholder="Column name" aria-label="Column name"><label class="check small" style="white-space:nowrap"><input type="checkbox" data-cd="${i}" ${c.done ? 'checked' : ''}> Finished</label>`, i, cols, 'cl')).join('')}</div>
+        <button class="btn small" id="cl-add" style="margin-top:10px">${svg('plus')}<span>Add column</span></button></div>
+      <div class="panel"><h3>Stages</h3><div class="faint small" style="margin:-6px 0 12px">The steps work goes through. Each stage sits in a column; a card shows its stage as a tag. Dropping a card on a column puts it in that column's first stage.</div>
+        <div class="tpl">${stgs.map((x, i) => row(`<input type="text" data-sg="${i}" value="${esc(x.name)}" placeholder="Stage name" aria-label="Stage name"><select data-sgc="${i}" aria-label="Column">${sel(cols.map((c) => [c.key, c.label || '(unnamed column)']), x.column)}</select>`, i, stgs, 'sg')).join('')}</div>
+        <button class="btn small" id="sg-add" style="margin-top:10px">${svg('plus')}<span>Add stage</span></button></div>` : `
       <div class="panel"><h3>Content type colours</h3><div class="ly-types">${Object.keys(colors).map((t) => `<label class="ly-type"><input type="color" data-tcol="${esc(t)}" value="${esc(colors[t])}" aria-label="${esc(t)} colour"><span class="chip lg tchip" style="--tc:${esc(colors[t])}">${esc(t)}</span></label>`).join('')}</div>
         <div class="faint small" style="margin-top:8px">Used for the type tags on cards and for each block in the scheduler.</div></div>
       <div class="panel"><h3>Ideation columns</h3><div class="ly-cols">${IDEA_COLS.map(([k, d]) => `<input type="text" data-icol="${k}" value="${esc((lay.idea_cols || {})[k] || '')}" placeholder="${esc(d)}" aria-label="${esc(d)}">`).join('')}</div></div>
       <div class="panel"><h3>Pipeline columns</h3><div class="ly-cols">${PIPE_GROUPS.map(([k, d]) => `<input type="text" data-grp="${k}" value="${esc((lay.groups || {})[k] || '')}" placeholder="${esc(d)}" aria-label="${esc(d)}">`).join('')}</div></div>
-      <div class="panel"><h3>Stages</h3><div class="ly-grid">${STAGES.map((st) => `${OPTIONAL_STAGES.includes(st) ? `<label class="check" title="Use this stage"><input type="checkbox" data-stg-on="${esc(st)}" ${!(lay.hidden_stages || []).includes(st) ? 'checked' : ''}></label>` : '<span class="check faint" title="Always used">•</span>'}<input type="text" data-stg="${esc(st)}" value="${esc((lay.stages || {})[st] || '')}" placeholder="${esc(st)}" aria-label="${esc(st)}">`).join('')}</div>
-        <div class="faint small" style="margin-top:8px">Rename any stage. Stages with a tick box can be switched off if this workspace doesn't use them; the others drive handovers and reviews, so they always stay.</div></div>
+      <div class="panel"><h3>Stages</h3><div class="ly-grid">${VIDEO_STAGES.map((st) => `${OPTIONAL_STAGES.includes(st) ? `<label class="check" title="Use this stage"><input type="checkbox" data-stg-on="${esc(st)}" ${!(lay.hidden_stages || []).includes(st) ? 'checked' : ''}></label>` : '<span class="check faint" title="Always used">•</span>'}<input type="text" data-stg="${esc(st)}" value="${esc((lay.stages || {})[st] || '')}" placeholder="${esc(st)}" aria-label="${esc(st)}">`).join('')}</div>
+        <div class="faint small" style="margin-top:8px">Rename any stage. Stages with a tick box can be switched off if this workspace doesn't use them; the others drive handovers and reviews, so they always stay.</div></div>`}
+      <div class="panel"><h3>Tags</h3><div class="faint small" style="margin:-6px 0 12px">Labels you can put on any ${esc(itemWord().toLowerCase())} and filter the board by.</div>
+        <div class="tpl">${tags.map((t, i) => row(`<input type="text" data-tg="${i}" value="${esc(t.name)}" placeholder="Tag name" aria-label="Tag name"><input type="color" data-tgc="${i}" value="${esc(t.color)}" aria-label="Colour" class="ly-color">`, i, tags, 'tg')).join('')}${tags.length ? '' : '<div class="faint small">No tags yet.</div>'}</div>
+        <button class="btn small" id="tg-add" style="margin-top:10px">${svg('plus')}<span>Add tag</span></button></div>
       <div class="panel"><h3>Idea template</h3><div class="faint small" style="margin:-6px 0 12px">The fields every idea and project brief has in this workspace. Removing a field doesn't delete what's already written in it.</div>
         <div class="tpl">${tpl.map((f, i) => `<div class="tpl-row"><input type="text" data-tl="${i}" value="${esc(f.label)}" placeholder="Field name" aria-label="Field name"><select data-tt="${i}" aria-label="Field type">${sel(FIELD_TYPES, f.type || 'long')}</select>
-          <button class="btn icon ghost" data-tu="${i}" ${i === 0 ? 'disabled' : ''} aria-label="Move up">${svg('up')}</button><button class="btn icon ghost" data-td="${i}" ${i === tpl.length - 1 ? 'disabled' : ''} aria-label="Move down">${svg('down')}</button><button class="btn icon ghost" data-tx="${i}" aria-label="Remove field">${svg('x')}</button></div>`).join('')}</div>
+          <button class="btn icon ghost" data-tu="${i}" ${i === 0 ? 'disabled' : ''} aria-label="Move up">${svg('up')}</button><button class="btn icon ghost" data-td="${i}" ${i === tpl.length - 1 ? 'disabled' : ''} aria-label="Move down">${svg('down')}</button><button class="btn icon ghost" data-tx="${i}" aria-label="Remove field">${svg('x')}</button>${f.type === 'select' ? `<input type="text" data-to="${i}" value="${esc(f.options || '')}" placeholder="Choices, separated by commas" class="tpl-opts" aria-label="Dropdown choices">` : ''}</div>`).join('')}</div>
         <div class="toolbar" style="margin:10px 0 0"><button class="btn small" id="tpl-add">${svg('plus')}<span>Add field</span></button><button class="btn small ghost" id="tpl-reset">Back to the default fields</button></div></div>
       <div class="actions"><button class="btn primary" id="ly-save">Save layout</button><button class="btn ghost" id="ly-default">Reset everything to the main layout</button></div>`;
       const grab = () => {
@@ -1988,10 +2093,30 @@
         lay.idea_cols = map('data-icol'); lay.groups = map('data-grp'); lay.stages = map('data-stg');
         lay.hidden_stages = $$('[data-stg-on]', box).filter((c) => !c.checked).map((c) => c.dataset.stgOn);
         $$('[data-tcol]', box).forEach((i) => { colors[i.dataset.tcol] = i.value; });
-        tpl = tpl.map((f, i) => Object.assign({}, f, { label: $(`[data-tl="${i}"]`, box).value.trim(), type: $(`[data-tt="${i}"]`, box).value }));
+        if (cu) {
+          lay.item_label = ($('#ly-item', box).value || '').trim() || undefined; lay.group_label = ($('#ly-group', box).value || '').trim() || undefined;
+          ctypes = ctypes.map((t, i) => Object.assign(t, { name: $(`[data-cy="${i}"]`, box).value.trim(), color: $(`[data-cyc="${i}"]`, box).value }));
+          cols = cols.map((c, i) => Object.assign(c, { label: $(`[data-cl="${i}"]`, box).value.trim(), done: $(`[data-cd="${i}"]`, box).checked }));
+          stgs = stgs.map((x, i) => Object.assign(x, { name: $(`[data-sg="${i}"]`, box).value.trim(), column: $(`[data-sgc="${i}"]`, box).value }));
+        }
+        tags = tags.map((t, i) => Object.assign(t, { name: $(`[data-tg="${i}"]`, box).value.trim(), color: $(`[data-tgc="${i}"]`, box).value }));
+        tpl = tpl.map((f, i) => { const o = $(`[data-to="${i}"]`, box); return Object.assign({}, f, { label: $(`[data-tl="${i}"]`, box).value.trim(), type: $(`[data-tt="${i}"]`, box).value }, o ? { options: o.value } : {}); });
       };
       const redraw = () => { grab(); draw(); };
       $$('[data-tcol]', box).forEach((i) => { i.oninput = () => i.nextElementSibling.style.setProperty('--tc', i.value); });
+      $$('select[data-tt]', box).forEach((x) => { x.onchange = () => { grab(); draw(); }; });
+      const lists = { cy: () => ctypes, cl: () => cols, sg: () => stgs, tg: () => tags };
+      const setL = (k, v) => { if (k === 'cy') ctypes = v; if (k === 'cl') cols = v; if (k === 'sg') stgs = v; if (k === 'tg') tags = v; };
+      $$('[data-up],[data-dn],[data-rm]', box).forEach((b) => { b.onclick = () => {
+        grab(); const [k, si] = (b.dataset.up || b.dataset.dn || b.dataset.rm).split('|'); const i = +si; const l = lists[k]().slice();
+        if (b.dataset.up) [l[i - 1], l[i]] = [l[i], l[i - 1]]; else if (b.dataset.dn) [l[i + 1], l[i]] = [l[i], l[i + 1]]; else l.splice(i, 1);
+        setL(k, l); draw(); }; });
+      const palette = ['#8b7cf6', '#4fcfa8', '#f2836f', '#f0b25e', '#72c6e8', '#f07aa9', '#bdb4ff', '#6fd3a0'];
+      const add = (id, fn) => { const x = $(id, box); if (x) x.onclick = () => { grab(); fn(); draw(); const ins = $$('.tpl input[type=text]', x.closest('.panel')); if (ins.length) ins[ins.length - 1].focus(); }; };
+      add('#cy-add', () => ctypes.push({ name: '', color: palette[ctypes.length % palette.length] }));
+      add('#cl-add', () => { let k = 'col' + (cols.length + 1); while (cols.some((c) => c.key === k)) k += 'x'; cols.push({ key: k, label: '', done: false }); });
+      add('#sg-add', () => stgs.push({ name: '', column: (cols.find((c) => !c.done) || cols[0] || {}).key }));
+      add('#tg-add', () => tags.push({ name: '', color: palette[tags.length % palette.length] }));
       $$('[data-tu]', box).forEach((b) => { b.onclick = () => { grab(); const i = +b.dataset.tu; [tpl[i - 1], tpl[i]] = [tpl[i], tpl[i - 1]]; draw(); }; });
       $$('[data-td]', box).forEach((b) => { b.onclick = () => { grab(); const i = +b.dataset.td; [tpl[i + 1], tpl[i]] = [tpl[i], tpl[i + 1]]; draw(); }; });
       $$('[data-tx]', box).forEach((b) => { b.onclick = () => { grab(); tpl.splice(+b.dataset.tx, 1); draw(); }; });
@@ -2006,7 +2131,7 @@
       };
       $('#ly-default', box).onclick = async () => {
         if (!(await confirmBox('Reset the layout?', 'All tabs come back with their usual names, and the idea template goes back to Idea, Draft package, Recording notes and Inspiration.', 'Reset'))) return;
-        try { await saveWsSettings({ layout: {}, brief_template: null, type_colors: null }); toast('Layout reset', 'success'); renderNav(); render(); } catch (e) { fail(e); }
+        try { await saveWsSettings({ layout: {}, brief_template: null, type_colors: null }); if (cu) { toast('Types, columns and stages were kept.', 'success'); } toast('Layout reset', 'success'); renderNav(); render(); } catch (e) { fail(e); }
       };
       $('#ly-save', box).onclick = (e) => busy(e.currentTarget, async () => {
         grab();
@@ -2015,10 +2140,34 @@
         const clean = tpl.filter((f) => f.label).map((f) => {
           let key = f.key || slug(f.label); let n = 2; const base = key;
           while (used.has(key)) key = base + '_' + n++;
-          used.add(key); return { key, label: f.label, type: f.type || 'long' };
+          used.add(key); return Object.assign({ key, label: f.label, type: f.type || 'long' }, f.type === 'select' ? { options: f.options || '' } : {});
         });
         if (!clean.length) { toast('Keep at least one field in the idea template.', 'warning'); return; }
-        await saveWsSettings({ layout: lay, brief_template: clean, type_colors: colors });
+        const dupe = (arr) => arr.find((x, i) => arr.indexOf(x) !== i);
+        const tg2 = tags.filter((t) => t.name);
+        if (dupe(tg2.map((t) => t.name))) { toast('Two tags have the same name.', 'warning'); return; }
+        const patch = { layout: lay, brief_template: clean, type_colors: colors, tags: tg2.map((t) => ({ name: t.name, color: t.color })) };
+        const moves = [];   // [what, from, to] to apply to existing items after saving
+        tags.forEach((t) => { if (t.orig && t.orig !== t.name) moves.push(['tag', t.orig, t.name]); });
+        (wsTags() || []).forEach((t) => { if (!tags.some((x) => x.orig === t.name)) moves.push(['tag', t.name, '']); });
+        if (cu) {
+          const ty = ctypes.filter((t) => t.name), co = cols.filter((c) => c.label), st = stgs.filter((x) => x.name && co.some((c) => c.key === x.column));
+          if (!ty.length) { toast('Keep at least one type.', 'warning'); return; }
+          if (!co.length || !st.length) { toast('Keep at least one column with a stage in it.', 'warning'); return; }
+          if (dupe(ty.map((t) => t.name)) || dupe(st.map((x) => x.name))) { toast('Two types or stages have the same name.', 'warning'); return; }
+          const empty = co.filter((c) => !st.some((x) => x.column === c.key));
+          if (empty.length) { toast(`"${empty[0].label}" has no stage in it. Add one or remove the column.`, 'warning'); return; }
+          Object.assign(patch, { types: ty.map((t) => ({ name: t.name, color: t.color })), pipeline: { columns: co.map((c) => ({ key: c.key, label: c.label, done: !!c.done })), stages: st.map((x) => ({ name: x.name, column: x.column })) } });
+          ty.forEach((t) => { if (t.orig && t.orig !== t.name) moves.push(['type', t.orig, t.name]); });
+          (wsSet().types || []).forEach((t) => { if (!ty.some((x) => x.orig === t.name)) moves.push(['type', t.name, ty[0].name]); });
+          st.forEach((x) => { if (x.orig && x.orig !== x.name) moves.push(['stage', x.orig, x.name]); });
+          (pipeSetup().stages || []).forEach((x) => { if (!st.some((y) => y.orig === x.name)) { const same = st.find((y) => y.column === x.column); moves.push(['stage', x.name, (same || st[0]).name]); } });
+          const gone = moves.filter((mv) => mv[0] !== 'tag' && S.projects.some((p) => (mv[0] === 'stage' ? p.stage : p.format) === mv[1]) && !(mv[0] === 'stage' ? st : ty).some((y) => y.orig === mv[1]));
+          if (gone.length && !(await confirmBox('Move items?', gone.map((g) => `Items in "${g[1]}" will move to "${g[2]}".`).join(' '), 'Save'))) return;
+        }
+        await saveWsSettings(patch);
+        for (const [what, from, to] of moves) await db.rpc('rename_in_workspace', { p_ws: S.ws.id, p_what: what, p_from: from, p_to: to });
+        if (moves.length) await loadWork();
         toast('Layout saved', 'success'); renderNav(); render();
       });
     };
@@ -2027,9 +2176,9 @@
   function settingsWorkspace(box) {
     box.innerHTML = `<div class="panel"><h3>Workspace</h3><div class="row2"><label class="field"><span>Name</span><input type="text" id="w-name" value="${esc(S.ws.name)}"></label>
       <label class="field"><span>Approvals needed to move an idea to Preparation</span><select id="w-need">${sel([1, 2, 3, 4].map((n) => [n, n + ' approval' + (n > 1 ? 's' : '')]), S.ws.approvals_needed)}</select></label></div><button class="btn" id="w-save">Save</button></div>
-      <div class="topbar" style="margin:22px 0 10px"><h1 style="font-size:17px">Channels</h1><button class="btn primary" id="c-add">${svg('plus')}<span>Add channel</span></button></div>
+      <div class="topbar" style="margin:22px 0 10px"><h1 style="font-size:17px">${esc(chanWord(true))}</h1><button class="btn primary" id="c-add">${svg('plus')}<span>Add ${esc(chanWord().toLowerCase())}</span></button></div>
       <div class="list">${S.channels.map((c) => `<div class="item" style="cursor:default"><span class="dot-sw" style="background:${esc(c.color)}"></span><div class="main"><div class="title">${esc(c.name)} <span class="muted small">· prefix ${esc(c.prefix)}</span></div><div class="sub">Default editor: ${c.default_editor ? esc(name(c.default_editor)) : 'none'} · ${c.extras && c.extras.drive_folder_id ? 'Drive folder set' : 'no Drive folder'}${c.extras && c.extras.youtube ? ' · YouTube ' + esc(c.extras.youtube) : ''}${c.extras && c.extras.uploads_tracker ? ' · uploads tracker' : ''}</div></div><button class="btn small" data-ch="${c.id}">Edit</button></div>`).join('') || '<div class="empty">No channels yet.</div>'}</div>
-      <div class="faint small" style="margin-top:10px">Ideas sent to the pipeline get the channel's default editor as their planned editor. It's handed over when the video is marked ready to edit.</div>`;
+      ${isCustom() ? `<div class="faint small" style="margin-top:10px">Each ${esc(itemWord().toLowerCase())} belongs to a ${esc(chanWord().toLowerCase())} and gets a code from its prefix (like ${esc((S.channels[0] || {}).prefix || 'T')}-001).</div>` : '<div class="faint small" style="margin-top:10px">Ideas sent to the pipeline get the channel\'s default editor as their planned editor. It\'s handed over when the video is marked ready to edit.</div>'}`;
     $('#w-save', box).onclick = (e) => busy(e.currentTarget, async () => {
       const rows = await db.update('workspaces', { id: S.ws.id }, { name: $('#w-name', box).value.trim() || S.ws.name, approvals_needed: Number($('#w-need', box).value) });
       Object.assign(S.ws, rows[0] || {}); $('#ws-select').innerHTML = S.workspaces.map((w) => `<option value="${esc(w.id)}" ${w.id === S.ws.id ? 'selected' : ''}>${esc(w.name)}</option>`).join(''); toast('Saved', 'success');
@@ -2041,21 +2190,21 @@
   const ytHandle = (v) => { v = String(v || '').trim(); if (!v) return null; const m = v.match(/youtube\.com\/(?:channel\/(UC[\w-]+)|(@[\w.-]+))/); if (m) return m[1] || m[2]; return /^UC[\w-]{20,}$/.test(v) ? v : (v.startsWith('@') ? v : '@' + v); };
   function editChannel(c) {
     c = c || { name: '', prefix: '', color: '#9b8ef7', extras: {} };
-    const m = modal({ title: c.id ? 'Edit ' + c.name : 'Add channel', narrow: true,
+    const m = modal({ title: c.id ? 'Edit ' + c.name : 'Add ' + chanWord().toLowerCase(), narrow: true,
       body: `<label class="field"><span>Name</span><input type="text" id="ch-name" value="${esc(c.name)}"></label>
         <div class="row2"><label class="field"><span>Project code prefix</span><input type="text" id="ch-prefix" value="${esc(c.prefix)}" placeholder="J"></label><label class="field"><span>Colour</span><input type="color" id="ch-color" value="${esc(c.color)}" style="height:42px;width:100%;padding:4px;background:var(--surface-2);border:1px solid var(--border-strong);border-radius:10px"></label></div>
-        <label class="field"><span>Default editor</span><select id="ch-editor">${sel(memberOptions(null, 'No default'), c.default_editor || '')}</select></label>
-        <label class="field"><span>Drive folder for this channel's projects</span><input type="text" id="ch-drive" value="${esc(c.extras && c.extras.drive_folder_id ? 'https://drive.google.com/drive/folders/' + c.extras.drive_folder_id : '')}" placeholder="Paste the Drive folder link"></label>
-        <div class="faint small" style="margin:-8px 0 14px">New projects get a folder in here automatically, with Footage, Assets, QC and Completed inside.</div>
+        <div ${isCustom() ? 'hidden' : ''}><label class="field"><span>Default editor</span><select id="ch-editor">${sel(memberOptions(null, 'No default'), c.default_editor || '')}</select></label>
+        <label class="field"><span>Drive folder for this ${esc(chanWord().toLowerCase())}'s ${isCustom() ? 'items' : 'projects'} (optional)</span><input type="text" id="ch-drive" value="${esc(c.extras && c.extras.drive_folder_id ? 'https://drive.google.com/drive/folders/' + c.extras.drive_folder_id : '')}" placeholder="Paste the Drive folder link"></label>
+        <div class="faint small" style="margin:-8px 0 14px">New ${isCustom() ? 'items get a folder' : 'projects get a folder'} in here automatically${isCustom() ? '' : ', with Footage, Assets, QC and Completed inside'}.</div>
         <label class="field"><span>YouTube channel</span><input type="text" id="ch-yt" value="${esc((c.extras && c.extras.youtube) || '')}" placeholder="@handle or channel link"></label>
         <div class="faint small" style="margin:-8px 0 14px">Scheduled videos are marked as uploaded when they go live here, matched by title and date.</div>
-        <label class="check"><input type="checkbox" id="ch-up" ${c.extras && c.extras.uploads_tracker ? 'checked' : ''}> Uploads tracker (Finoggin-style)</label>`,
+        <label class="check"><input type="checkbox" id="ch-up" ${c.extras && c.extras.uploads_tracker ? 'checked' : ''}> Uploads tracker (Finoggin-style)</label></div>`,
       foot: '<button class="btn primary" id="ch-save">Save</button>' });
     $('#ch-save', m.root).onclick = (e) => busy(e.currentTarget, async () => {
       const row = { name: $('#ch-name', m.root).value.trim(), prefix: $('#ch-prefix', m.root).value.trim().toUpperCase(), color: $('#ch-color', m.root).value,
         default_editor: $('#ch-editor', m.root).value || null, extras: Object.assign({}, c.extras || {}, { uploads_tracker: $('#ch-up', m.root).checked, drive_folder_id: driveId($('#ch-drive', m.root).value), youtube: ytHandle($('#ch-yt', m.root).value) }) };
       if ((c.extras || {}).youtube !== row.extras.youtube) { delete row.extras.youtube_uploads; delete row.extras.youtube_channel_id; }
-      if (!row.name || !row.prefix) { toast('Give the channel a name and a prefix.', 'warning'); return; }
+      if (!row.name || !row.prefix) { toast(`Give the ${chanWord().toLowerCase()} a name and a code prefix.`, 'warning'); return; }
       let chId = c.id;
       if (c.id) await db.update('channels', { id: c.id }, row); else chId = (await db.insert('channels', Object.assign({ workspace_id: S.ws.id, sort: S.channels.length }, row))).id;
       // Projects not yet recorded and with no planned editor pick up the new default.
@@ -2104,11 +2253,10 @@
     });
   }
   async function settingsWorkspaces(box) {
-    const all = await db.list('workspaces', { order: [['created_at', true]] });
-    S.workspaces = all;
+    const all = await reloadWorkspaces();
     box.innerHTML = `<div class="list">${all.map((w) => `<div class="item" style="cursor:default"><div class="main"><div class="title">${esc(w.name)}</div><div class="sub">${w.id === S.ws.id ? 'You\'re in this one' : 'You can open it as the app owner'}</div></div>${w.id === S.ws.id ? '' : `<button class="btn small" data-ow="${w.id}">Open</button>`}<button class="btn small ghost danger" data-dw="${w.id}">${svg('trash')}<span>Delete</span></button></div>`).join('')}</div>
       <div class="panel" style="margin-top:16px"><h3>New workspace</h3><div class="row2"><label class="field"><span>Name</span><input type="text" id="nw-name" placeholder="Production work"></label><label class="field"><span>Admin's Google email</span><input type="email" id="nw-admin" placeholder="name@gmail.com"></label></div>
-        <label class="field"><span>Layout</span><select id="nw-layout">${sel([['', 'The main layout']].concat(all.map((w) => [w.id, 'Same as ' + w.name])), '')}</select></label>
+        <label class="field"><span>Start with</span><select id="nw-layout">${sel([['video', 'Video production (the GlitchGrid setup)'], ['editing', 'Editing team (pipeline, editing and tasks; no ideation)'], ['blank', 'Blank board (your own types, columns and stages)']].concat(all.map((w) => ['copy:' + w.id, 'A copy of ' + w.name + '\'s setup'])), 'video')}</select></label>
         <button class="btn primary" id="nw-go">Create workspace</button><div class="faint small" style="margin-top:8px">The admin runs it: they add their own channels and people. You can change its tabs and idea template in Settings → Layout once you open it, and you can always open it to help.</div></div>`;
     $$('[data-ow]', box).forEach((b) => { b.onclick = () => openWorkspace(b.dataset.ow); });
     $$('[data-dw]', box).forEach((b) => { b.onclick = () => deleteWorkspace(all.find((w) => w.id === b.dataset.dw)); });
@@ -2116,12 +2264,33 @@
       const n = $('#nw-name', box).value.trim(); if (!n) { toast('Give the workspace a name.', 'warning'); return; }
       const em = $('#nw-admin', box).value.trim() || null;
       const newId = await db.rpc('create_workspace', { p_name: n, p_admin_email: em });
-      S.workspaces = await db.list('workspaces', { order: [['created_at', true]] });
-      const from = S.workspaces.find((w) => w.id === $('#nw-layout', box).value);
-      if (from && newId) { const fs = from.settings || {}; await saveWsSettings({ layout: fs.layout || {}, brief_template: fs.brief_template || null, type_colors: fs.type_colors || null }, newId); }
+      await reloadWorkspaces();
+      const pick = $('#nw-layout', box).value;
+      if (newId) await applyTemplate(newId, n, pick);
       $('#ws-select').innerHTML = S.workspaces.map((w) => `<option value="${esc(w.id)}" ${w.id === S.ws.id ? 'selected' : ''}>${esc(w.name)}</option>`).join('');
       toast('Workspace created', 'success'); render();
     });
+  }
+  // Set a new workspace up from a starting point.
+  async function applyTemplate(wsId, wsName, pick) {
+    let settings = null;
+    if (pick === 'editing') settings = { layout: { tabs: { ideation: { on: false }, finoggin: { on: false } } } };
+    if (pick === 'blank') settings = { kind: 'custom',
+      types: [{ name: 'Task', color: '#8b7cf6' }],
+      pipeline: { columns: [{ key: 'todo', label: 'To do', done: false }, { key: 'doing', label: 'Doing', done: false }, { key: 'done', label: 'Done', done: true }],
+        stages: [{ name: 'To do', column: 'todo' }, { name: 'In progress', column: 'doing' }, { name: 'Review', column: 'doing' }, { name: 'Done', column: 'done' }] },
+      tags: [], layout: { item_label: 'Task', group_label: 'Project', tabs: { ideation: { on: false }, pipeline: { label: 'Board' }, schedule: { label: 'Calendar' } } },
+      brief_template: [{ key: 'details', label: 'Details', type: 'long' }, { key: 'links', label: 'Links', type: 'long' }] };
+    if (pick.startsWith('copy:')) {
+      const from = S.workspaces.find((w) => w.id === pick.slice(5)); const fs = (from && from.settings) || {};
+      settings = { layout: fs.layout || {}, brief_template: fs.brief_template || null, type_colors: fs.type_colors || null, tags: fs.tags || [] };
+      if (fs.kind === 'custom') Object.assign(settings, { kind: 'custom', types: fs.types, pipeline: fs.pipeline });
+    }
+    if (settings) await saveWsSettings(settings, wsId);
+    if (pick === 'blank' || (settings && settings.kind === 'custom')) {
+      const prefix = (wsName.match(/\b[A-Za-z0-9]/g) || ['T']).join('').slice(0, 3).toUpperCase() || 'T';
+      await db.insert('channels', { workspace_id: wsId, name: 'General', prefix, color: '#8b7cf6' }).catch((e) => console.warn(e));
+    }
   }
   function deleteWorkspace(w) {
     if (!w || !S.access.app_owner) return;
@@ -2137,7 +2306,7 @@
       if (inp.value.trim() !== w.name.trim()) return;
       try { const files = await listFiles(w.id); if (files.length) await removeFiles(files); } catch (er) { console.warn('files', er); }
       await db.remove('workspaces', { id: w.id });
-      S.workspaces = await db.list('workspaces', { order: [['created_at', true]] });
+      await reloadWorkspaces();
       m.root.remove(); S.modalOpen = false;
       toast(w.name + ' deleted', 'success');
       if (!S.workspaces.length) { location.reload(); return; }
