@@ -682,3 +682,19 @@ input.switch:checked { background: var(--accent); border-color: var(--accent); }
 input.switch:checked::after { transform: translateX(16px); background: #fff; }
 input.switch:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 input.switch:disabled { cursor: default; }
+
+/* ---------- v11: the project code as a tag ---------- */
+.pid { display: inline-flex; align-items: center; height: 20px; padding: 0 7px; border-radius: 6px; background: rgba(124,108,240,.16);
+  border: 1px solid rgba(124,108,240,.35); color: var(--accent-soft); font-size: 11.5px; line-height: 1; vertical-align: 1px; white-space: nowrap; }
+.title .pid, td .pid, .linklike .pid { margin-right: 4px; }
+.sb-top b { font-family: ui-monospace, "Cascadia Mono", Menlo, monospace; }
+
+/* ---------- v12: dropdown menu ---------- */
+.popmenu { position: absolute; z-index: 400; min-width: 210px; background: var(--surface-2); border: 1px solid var(--border-strong); border-radius: 12px;
+  box-shadow: 0 12px 32px rgba(0,0,0,.45); padding: 6px; display: flex; flex-direction: column; }
+.popmenu button { display: flex; align-items: center; gap: 10px; width: 100%; border: 0; background: none; color: var(--text); padding: 9px 10px;
+  border-radius: 8px; font: inherit; font-size: 14px; text-align: left; cursor: pointer; }
+.popmenu button svg { width: 16px; height: 16px; color: var(--muted); flex: none; }
+.popmenu button:hover, .popmenu button:focus-visible { background: var(--surface-3); outline: none; }
+.popmenu .pm-sep { height: 1px; background: var(--border); margin: 5px 4px; }
+#fin-menu svg { width: 14px; height: 14px; margin-left: 2px; }

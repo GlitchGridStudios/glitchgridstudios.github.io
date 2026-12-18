@@ -555,6 +555,7 @@
     up: '<path d="m18 15-6-6-6 6"/>', down: '<path d="m6 9 6 6 6-6"/>', link: '<path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/>',
     x: '<path d="M18 6 6 18M6 6l12 12"/>', bell: '<path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/>',
     chat: '<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>',
+    down: '<path d="m6 9 6 6 6-6"/>', dot: '<circle cx="12" cy="12" r="1.5"/>',
     fbold: '<path d="M6 12h9a4 4 0 0 1 0 8H6V4h8a4 4 0 0 1 0 8"/>', fitalic: '<path d="M19 4h-9M14 20H5M15 4 9 20"/>',
     funder: '<path d="M6 4v6a6 6 0 0 0 12 0V4M4 20h16"/>', fstrike: '<path d="M16 4H9a3 3 0 0 0-2.83 4M14 12a4 4 0 0 1 0 8H6M4 12h16"/>',
     fhead: '<path d="M6 12h12M6 20V4M18 20V4"/>', fclear: '<path d="M4 7V4h16v3M5 20h6M13 4 8 20m7-5 5 5m0-5-5 5"/>',
@@ -1012,6 +1013,17 @@
     });
     const nb = $('#new-idea', main); if (nb) nb.onclick = newIdea;
   }
+  // An idea and the video it becomes share one history: activity and comments from both, in order.
+  async function linkedHistory(ideaId, projectId) {
+    const q = (tbl, col, val, ord, lim) => (val ? db.list(tbl, Object.assign({ eq: { [col]: val }, order: [['created_at', ord]] }, lim ? { limit: lim } : {})).catch(() => []) : Promise.resolve([]));
+    const [c1, c2, a1, a2] = await Promise.all([q('comments', 'idea_id', ideaId, true), q('comments', 'project_id', projectId, true),
+      q('activity', 'idea_id', ideaId, false, 40), q('activity', 'project_id', projectId, false, 40)]);
+    const uniq = (arr) => Array.from(new Map(arr.map((x) => [x.id, x])).values());
+    return {
+      comments: uniq(c1.concat(c2)).sort((a, b) => String(a.created_at).localeCompare(String(b.created_at))),
+      activity: uniq(a1.concat(a2)).sort((a, b) => String(b.created_at).localeCompare(String(a.created_at))).slice(0, 50),
+    };
+  }
   async function moveIdea(i, to) {
     try { await db.update('ideas', { id: i.id }, { board_column: to, position: Date.now() / 1000 }); await refresh(); }
     catch (e) { fail(e); }
@@ -1140,10 +1152,7 @@
     const draw = async () => {
       i = S.ideas.find((x) => x.id === id);
       if (!i) { m.close(); return; }
-      const [comments, activity] = await Promise.all([
-        db.list('comments', { eq: { idea_id: id }, order: [['created_at', true]] }),
-        db.list('activity', { eq: { idea_id: id }, order: [['created_at', false]], limit: 30 }),
-      ]);
+      const { comments, activity } = await linkedHistory(id, i.project_id);
       const votes = S.votes.filter((v) => v.idea_id === id);
       const mine = votes.some((v) => v.user_id === uid());
       const creator = i.created_by === uid();
@@ -1202,7 +1211,9 @@
       on('#i-vote', async () => { await db.rpc('vote_idea', { p_idea: id }); await loadWork(); const now = S.ideas.find((x) => x.id === id); if (now && now.board_column === 'prep' && i.board_column === 'pending') toast('Double approved — moved to Preparation', 'success'); await draw(); });
       on('#i-unvote', async () => { await db.rpc('unvote_idea', { p_idea: id }); await loadWork(); await draw(); });
       on('#i-send', async () => { await db.rpc('send_idea_to_pipeline', { p_idea: id }); await loadWork(); toast('Sent to the pipeline', 'success'); m.close(); });
-      on('#i-del', async () => { if (!(await confirmBox('Delete idea?', 'This removes the idea, its comments and approvals.', 'Delete', true))) return; await db.remove('ideas', { id }); await loadWork(); m.close(); });
+      on('#i-del', async () => {
+        const pp = i.project_id && S.projects.find((x) => x.id === i.project_id && x.paused);
+        if (!(await confirmBox('Delete idea?', 'This removes the idea, its comments and approvals.' + (pp ? ` Its paused video ${pp.code} is removed too (its Drive folder stays).` : ''), 'Delete', true))) return; await db.remove('ideas', { id }); await loadWork(); m.close(); });
     };
     draw().catch(fail);
   }
@@ -1236,8 +1247,8 @@
     const shorts = (p) => S.projects.filter((x) => x.parent_id === p.id).length;
     const order = (a, b) => stages().indexOf(a.stage) - stages().indexOf(b.stage) || a.code.localeCompare(b.code, undefined, { numeric: true });
     const card = (p) => `<button class="tcard ${p.paused ? 'paused' : ''}" draggable="${can('projects_edit') && !p.paused ? 'true' : 'false'}" data-proj="${esc(p.id)}">
-      <span class="foot" style="color:inherit"><span class="pid">${esc(p.code)}</span>${pStageChip(p)}</span><span class="t">${esc(p.title)}</span>
-      <span class="chips">${S.channel === 'all' ? chanChip(p.channel_id) : ''}${typeChip(p.format)}${tagChips(p.tags)}${shorts(p) ? `<span class="chip lg">+${shorts(p)} Short${shorts(p) > 1 ? 's' : ''}</span>` : ''}${isCustom() ? '' : esChip(p.edit_status)}</span>
+      <span class="foot" style="color:inherit">${pStageChip(p)}</span><span class="t">${esc(p.title)}</span>
+      <span class="chips"><span class="pid">${esc(p.code)}</span>${S.channel === 'all' ? chanChip(p.channel_id) : ''}${typeChip(p.format)}${tagChips(p.tags)}${shorts(p) ? `<span class="chip lg">+${shorts(p)} Short${shorts(p) > 1 ? 's' : ''}</span>` : ''}${isCustom() ? '' : esChip(p.edit_status)}</span>
       ${isCustom() ? (tasksOn(p.id).length ? `<span class="foot">${tasksOn(p.id).map((tk) => `<i class="sb-task ${tk.status === 'done' ? 'done' : ''}" style="--tc:${esc(taskType(tk.task_type_id).color)}" title="${esc(taskType(tk.task_type_id).name)}: ${esc(TASK_STATUS[tk.status])}"></i>`).join('')}</span>` : '') + (p.due_date ? `<span class="foot">${dueText(p)}</span>` : '') : `<span class="foot">${editorLine(p)}</span>`}</button>`;
     const pl = viewTitle('pipeline', 'Pipeline');
     const title = S.channel === 'all' ? pl : chan(S.channel).name + ' · ' + pl;
@@ -1312,9 +1323,9 @@
     const draw = async () => {
       p = S.projects.find((x) => x.id === id);
       if (!p) { m.close(); return; }
-      const [comments, activity, adjustments] = await Promise.all([
-        db.list('comments', { eq: { project_id: id }, order: [['created_at', true]] }),
-        db.list('activity', { eq: { project_id: id }, order: [['created_at', false]], limit: 30 }),
+      const ideaId = p.idea_id || ((S.ideas.find((x) => x.project_id === id) || {}).id);
+      const [{ comments, activity }, adjustments] = await Promise.all([
+        linkedHistory(ideaId, id),
         db.list('adjustments', { eq: { project_id: id }, order: [['round', false], ['created_at', true]] }),
       ]);
       const edit = can('projects_edit');
@@ -1450,8 +1461,8 @@
       const mineAdj = adj.filter((a) => a.project_id === p.id);
       const r = mineAdj.length ? mineAdj[0].round : 0;
       const cur = mineAdj.filter((a) => a.round === r);
-      return `<div class="ecard"><div class="top"><div><div class="pid">${esc(p.code)}</div><div class="t">${esc(p.title)}</div></div>${esChip(p.edit_status)}</div>
-        <div class="chips" style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">${typeChip(p.format)}${chanChip(p.channel_id)}${p.due_date ? `<span class="muted small">Due ${esc(fmtDate(p.due_date))}</span>` : ''}</div>
+      return `<div class="ecard"><div class="top"><div><div class="t">${esc(p.title)}</div></div>${esChip(p.edit_status)}</div>
+        <div class="chips" style="display:flex;gap:6px;flex-wrap:wrap;align-items:center"><span class="pid">${esc(p.code)}</span>${typeChip(p.format)}${chanChip(p.channel_id)}${p.due_date ? `<span class="muted small">Due ${esc(fmtDate(p.due_date))}</span>` : ''}</div>
         ${p.edit_status === 'adjustments' && cur.length ? `<div class="adj" style="margin:0"><h4>Adjustments</h4>${cur.map((a) => `<label><input type="checkbox" data-adj="${esc(a.id)}" ${a.done ? 'checked' : ''}> ${esc(a.body)}</label>`).join('')}</div>` : ''}
         ${p.editor_notes ? `<div class="note"><span class="muted">Notes · </span>${esc(p.editor_notes)}</div>` : ''}
         <div class="acts">${p.drive_folder_url ? `<a class="btn" href="${esc(p.drive_folder_url)}" target="_blank" rel="noopener">${svg('folder')} Drive folder</a>` : ''}<button class="btn" data-open="${p.id}">Details</button><span class="grow"></span>${btnFor(p)}</div></div>`;
@@ -2209,15 +2220,15 @@
         ${month !== today().slice(0, 7) ? '<button class="btn small ghost" id="fin-today">This month</button>' : ''}
         <span class="grow"></span>
         ${paid ? `<span class="badge" style="--c:#6FD3A0">PAID${rec.paid_on ? ' · ' + esc(fmtDate(rec.paid_on)) : ''}${esc(diff)}</span>` : ''}
-        ${edit && FIN.invoice ? `<button class="btn small" id="fin-inv-dl" title="Download ${esc(FIN.invoice.number)}">${svg('pdf')}<span>${esc(FIN.invoice.number)}</span></button>${Math.abs(Number(FIN.invoice.total) - t.amount) > 0.001 ? `<span class="badge" style="--c:#F0B25E" title="The invoice says ${esc(money(FIN.invoice.total))}">Changed since invoiced</span>` : ''}` : ''}
-        ${edit ? `<button class="btn small ${FIN.invoice ? '' : 'primary'}" id="fin-inv">${FIN.invoice ? 'Redo invoice' : 'Finalise month'}</button>` : ''}
-        ${edit ? `<button class="btn small" id="fin-paid">${paid ? 'Unmark paid' : 'Mark month paid'}</button>` : ''}</div>
+        ${edit && FIN.invoice ? `<span class="badge" style="--c:#9AA7FF">Invoiced · ${esc(FIN.invoice.number)}</span>${Math.abs(Number(FIN.invoice.total) - t.amount) > 0.001 ? `<span class="badge" style="--c:#F0B25E" title="The invoice says ${esc(money(FIN.invoice.total))}">Changed since invoiced</span>` : ''}` : ''}
+        ${edit ? (FIN.invoice ? `<button class="btn small" id="fin-inv-dl">${svg('pdf')}<span>Download ${esc(FIN.invoice.number)}</span></button>` : `<button class="btn small primary" id="fin-inv">Finalise month</button>`) : ''}
+        ${edit ? `<button class="btn small" id="fin-menu" aria-haspopup="menu" aria-expanded="false">Month ${svg('down')}</button>` : ''}</div>
       <div class="cards fin-cards">
         ${card('Video', 'VIDEOS', t.videos, '× ' + money(rate.Video))}${card('Short', 'SHORTS', t.shorts, '× ' + money(rate.Short))}
         ${card('total', paid ? 'PAID' : 'TOTAL DUE', money(t.amount), '', paid ? 'paid' : '')}${card('check', 'NEEDS CHECKING', t.check, '', t.check ? 'attn' : '')}</div>
       <div class="toolbar"><span class="small faint grow">${list.length} shown${t.removed ? ` · ${t.removed} removed` : ''}${edit ? ' · tap an upload for options' : ''} · ${esc(st.channel_handle || '')}</span>
         <label class="check small"><input type="checkbox" id="fin-removed" ${FIN.showRemoved ? 'checked' : ''}>Show removed</label>
-        ${edit ? `<button class="btn small ghost" id="fin-settings">${svg('settings')}<span>Settings</span></button>` : ''}</div>
+</div>
       <div class="list">${list.map(rowHtml).join('') || `<div class="empty">${f === 'check' ? 'Nothing to check this month.' : 'Nothing logged for ' + esc(monthName(month)) + ' yet.'}</div>`}</div>
       <div class="faint small" style="margin-top:12px">New uploads come in from YouTube every hour and are matched to their ${esc(st.code_prefix || 'FNG')} code automatically.</div>`;
     const on = (sel2, fn) => { const el = $(sel2, main); if (el) el.onclick = fn; };
@@ -2229,6 +2240,15 @@
     on('#fin-paid', () => finTogglePaid(rec, t));
     on('#fin-inv', () => finInvoiceForm(month, t));
     on('#fin-inv-dl', (e) => busy(e.currentTarget, async () => downloadBlob(await invoicePdf(FIN.invoice), invoiceFileName(FIN.invoice))));
+    on('#fin-menu', (e) => popMenu(e.currentTarget, [
+      FIN.invoice ? ['Redo invoice', 'edit', () => finInvoiceForm(month, t)] : ['Finalise month', 'check', () => finInvoiceForm(month, t)],
+      FIN.invoice ? ['Download ' + FIN.invoice.number, 'pdf', async () => downloadBlob(await invoicePdf(FIN.invoice), invoiceFileName(FIN.invoice))] : null,
+      ['Preview PDF', 'pdf', async () => { const inv = finInvoiceDraft(month, await finInvoiceInfo(), FIN.invoice); downloadBlob(await invoicePdf(inv, { test: true }), 'PREVIEW_' + invoiceFileName(inv)); }],
+      '-',
+      [paid ? 'Unmark paid' : 'Mark month paid', paid ? 'x' : 'check', () => finTogglePaid(rec, t)],
+      '-',
+      ['Finoggin settings', 'settings', finSettingsForm],
+    ]));
     on('#fin-sync', (e) => busy(e.currentTarget, async () => {
       await db.update('finoggin_settings', { workspace_id: S.ws.id }, { settings: Object.assign({}, FIN.st, { sync_requested: new Date().toISOString() }) });
       toast('Syncing with YouTube. New uploads show up in a minute or two.', 'success');
@@ -2370,6 +2390,33 @@
       }
       toast('Saved', 'success'); m.close();
     });
+  }
+
+  // A small dropdown menu under a button. items: [label, icon, fn] | '-' | null
+  function popMenu(anchor, items) {
+    const old = $('.popmenu'); if (old) { old._close(); if (old._anchor === anchor) return; }
+    const menu = document.createElement('div');
+    menu.className = 'popmenu'; menu.setAttribute('role', 'menu'); menu._anchor = anchor;
+    const list = items.filter(Boolean);
+    menu.innerHTML = list.map((it, k) => it === '-' ? '<div class="pm-sep" role="separator"></div>' : `<button type="button" role="menuitem" data-mi="${k}">${svg(it[1] || 'dot')}<span>${esc(it[0])}</span></button>`).join('');
+    document.body.appendChild(menu);
+    const r = anchor.getBoundingClientRect();
+    const w = menu.offsetWidth;
+    menu.style.top = (r.bottom + window.scrollY + 6) + 'px';
+    menu.style.left = Math.max(8, Math.min(window.innerWidth - w - 8, r.right - w)) + window.scrollX + 'px';
+    anchor.setAttribute('aria-expanded', 'true');
+    const close = () => { menu.remove(); anchor.setAttribute('aria-expanded', 'false'); document.removeEventListener('mousedown', outside, true); document.removeEventListener('keydown', key, true); };
+    const outside = (e) => { if (!menu.contains(e.target) && e.target !== anchor && !anchor.contains(e.target)) close(); };
+    const key = (e) => {
+      const btns = $$('button', menu); const i = btns.indexOf(document.activeElement);
+      if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(); anchor.focus(); }
+      else if (e.key === 'ArrowDown') { e.preventDefault(); (btns[i + 1] || btns[0]).focus(); }
+      else if (e.key === 'ArrowUp') { e.preventDefault(); (btns[i - 1] || btns[btns.length - 1]).focus(); }
+    };
+    menu._close = close;
+    document.addEventListener('mousedown', outside, true); document.addEventListener('keydown', key, true);
+    $$('[data-mi]', menu).forEach((b) => { b.onclick = async () => { close(); try { await list[+b.dataset.mi][2](); } catch (e) { fail(e); } }; });
+    const first = $('button', menu); if (first) first.focus();
   }
 
   // ------------------------------------------------------------------ Finoggin invoices
