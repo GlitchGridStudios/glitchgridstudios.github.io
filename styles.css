@@ -698,3 +698,6 @@ input.switch:disabled { cursor: default; }
 .popmenu button:hover, .popmenu button:focus-visible { background: var(--surface-3); outline: none; }
 .popmenu .pm-sep { height: 1px; background: var(--border); margin: 5px 4px; }
 #fin-menu svg { width: 14px; height: 14px; margin-left: 2px; }
+.fin-cutnote { display: flex; align-items: center; gap: 8px; margin: 0 0 10px; padding: 9px 12px; border-radius: 10px; background: rgba(124,108,240,.1);
+  border: 1px solid rgba(124,108,240,.3); color: var(--text-soft); font-size: 13.5px; }
+.fin-cutnote svg { width: 16px; height: 16px; color: var(--accent-soft); flex: none; }

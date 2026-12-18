@@ -2185,6 +2185,11 @@
     const month = S.finMonth;
     const rec = mrows.find((m) => m.month === month);
     const paid = !!(rec && rec.paid);
+    const nextMonthKey = +month.slice(5) === 12 ? `${+month.slice(0, 4) + 1}-01` : `${month.slice(0, 4)}-${String(+month.slice(5) + 1).padStart(2, '0')}`;
+    const prevMonthKey = +month.slice(5) === 1 ? `${+month.slice(0, 4) - 1}-12` : `${month.slice(0, 4)}-${String(+month.slice(5) - 1).padStart(2, '0')}`;
+    const prevRec = mrows.find((m) => m.month === prevMonthKey);
+    const cutNote = rec && rec.cutoff ? `Counting uploads up to ${fmtDate(String(rec.cutoff).slice(0, 10))}. Later ones count in ${monthName(nextMonthKey)}.`
+      : prevRec && prevRec.cutoff ? `Includes ${monthName(prevMonthKey).split(' ')[0]} uploads after ${fmtDate(String(prevRec.cutoff).slice(0, 10))}.` : '';
     const inMonth = rows.filter((e) => e.month === month);
     const counted = inMonth.filter((e) => e.status !== 'Removed');
     const t = { videos: counted.filter((e) => e.kind === 'Video').length, shorts: counted.filter((e) => e.kind === 'Short').length,
@@ -2226,6 +2231,7 @@
       <div class="cards fin-cards">
         ${card('Video', 'VIDEOS', t.videos, '× ' + money(rate.Video))}${card('Short', 'SHORTS', t.shorts, '× ' + money(rate.Short))}
         ${card('total', paid ? 'PAID' : 'TOTAL DUE', money(t.amount), '', paid ? 'paid' : '')}${card('check', 'NEEDS CHECKING', t.check, '', t.check ? 'attn' : '')}</div>
+      ${cutNote ? `<div class="fin-cutnote">${svg('schedule')}<span>${esc(cutNote)}</span></div>` : ''}
       <div class="toolbar"><span class="small faint grow">${list.length} shown${t.removed ? ` · ${t.removed} removed` : ''}${edit ? ' · tap an upload for options' : ''} · ${esc(st.channel_handle || '')}</span>
         <label class="check small"><input type="checkbox" id="fin-removed" ${FIN.showRemoved ? 'checked' : ''}>Show removed</label>
 </div>
@@ -2453,24 +2459,47 @@
     return String(fmt || '{MON}-{YYYY}').replace(/\{MON\}/g, MON3[+mm - 1]).replace(/\{YYYY\}/g, y).replace(/\{YY\}/g, y.slice(2)).replace(/\{MM\}/g, mm);
   }
   const nextInvoiceNumber = (n) => { const m = String(n || 'INV-000').match(/^(.*?)(\d+)(\D*)$/); return m ? m[1] + String(+m[2] + 1).padStart(m[2].length, '0') + m[3] : n + '-2'; };
-  function finInvoiceRows(month) {
-    return FIN.rows.filter((e) => e.month === month && e.status !== 'Removed')
+  // Uploads counted in a month. With a cut-off, later ones in that calendar month are left for next month.
+  function finInvoiceRows(month, cutoff) {
+    return FIN.rows.filter((e) => e.status !== 'Removed' && (cutoff
+        ? ((e.month === month && !(String(e.live_date || '').slice(0, 7) === month && String(e.live_date).slice(0, 10) > cutoff))
+          || (String(e.live_date || '').slice(0, 7) === month && String(e.live_date).slice(0, 10) <= cutoff && e.month !== month))
+        : e.month === month))
       .map((e) => ({ title: e.title || '', code: e.code || '', kind: e.kind === 'Short' ? 'Short' : 'Long', date: String(e.live_date || '').slice(0, 10), amount: Number(e.amount || 0) }))
       .sort((a, b) => (a.kind === b.kind ? 0 : a.kind === 'Long' ? -1 : 1) || a.date.localeCompare(b.date));
   }
-  function finInvoiceDraft(month, info, prev) {
+  // "Dec 2026", or "1 – 18 Dec 2026" when finalised early, or "19 Dec 2026 – 31 Jan 2027" after an early month.
+  function finPeriod(month, cutoff) {
+    const [y, mm] = month.split('-').map(Number);
+    const lastStr = `${y}-${String(mm).padStart(2, '0')}-${String(new Date(y, mm, 0).getDate()).padStart(2, '0')}`;
+    const pm = mm === 1 ? `${y - 1}-12` : `${y}-${String(mm - 1).padStart(2, '0')}`;
+    const prevRec = FIN.months.find((x) => x.month === pm);
+    const fmt = (d, yr) => new Date(d + 'T12:00:00').toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: yr ? 'numeric' : undefined });
+    const end = cutoff && cutoff < lastStr ? cutoff : lastStr;
+    if (prevRec && prevRec.cutoff) {
+      const start = new Date(String(prevRec.cutoff).slice(0, 10) + 'T12:00:00'); start.setDate(start.getDate() + 1);
+      return `${fmt(start.toISOString().slice(0, 10), true)} – ${fmt(end, true)}`;
+    }
+    if (end < lastStr) return `1 – ${fmt(end, true)}`;
+    return new Date(y, mm - 1, 15).toLocaleDateString('en-GB', { month: 'short', year: 'numeric' });
+  }
+  function finInvoiceDraft(month, info, prev, opts) {
     const [y, mm] = month.split('-').map(Number);
     const last = new Date(y, mm, 0); const lastStr = `${y}-${String(mm).padStart(2, '0')}-${String(last.getDate()).padStart(2, '0')}`;
     const d = Object.assign({}, info, prev ? prev.details : {});
     if (d.payment_method == null) d.payment_method = 'Bank Transfer';
     if (d.note == null) d.note = 'Thank you!';
+    const rec = FIN.months.find((x) => x.month === month) || {};
+    // Default cut-off: today if we're part-way through this month, otherwise its last day.
+    const cutoff = (opts && opts.cutoff) || (rec.cutoff ? String(rec.cutoff).slice(0, 10) : (today() >= month + '-01' && today() < lastStr ? today() : lastStr));
     if (!prev) {
-      d.invoice_date = today() < lastStr ? today() : lastStr;
-      d.period = new Date(y, mm - 1, 15).toLocaleDateString('en-GB', { month: 'short', year: 'numeric' });
+      d.invoice_date = cutoff < lastStr ? today() : lastStr;
+      d.period = finPeriod(month, cutoff);
       d.reference = invoiceRef(info.reference_format, month);
     }
+    d.cutoff = cutoff;
     d.rate_long = Number(FIN.st.rate_video ?? 25); d.rate_short = Number(FIN.st.rate_short ?? 5);
-    const rows = finInvoiceRows(month);
+    const rows = finInvoiceRows(month, cutoff < lastStr ? cutoff : null);
     return { month, number: prev ? prev.number : (info.next_number || 'INV-001'), details: d, rows, total: rows.reduce((a, r) => a + r.amount, 0) };
   }
   const invoiceFileName = (inv) => `${inv.number}_${(inv.details.period || inv.month).replace(/\s+/g, '')}_${(inv.details.bill_to || 'Invoice').replace(/[^A-Za-z0-9]+/g, '_')}.pdf`.replace(/_+/g, '_');
@@ -2485,6 +2514,8 @@
         body: `<div class="inv-sum"><div><span>Long</span><b>${longs}</b></div><div><span>Short</span><b>${shorts}</b></div><div><span>Total due</span><b>${esc(money(inv.total))}</b></div></div>
           ${t.check ? `<div class="notice" style="border-color:var(--attention-border);margin-bottom:12px">${t.check} upload${t.check === 1 ? ' still needs' : 's still need'} checking. ${t.check === 1 ? 'It\'s' : 'They\'re'} included as ${t.check === 1 ? 'it is' : 'they are'}.</div>` : ''}
           ${!inv.rows.length ? '<div class="notice" style="margin-bottom:12px">There are no uploads counted in this month yet.</div>' : ''}
+          <label class="field"><span>Count uploads up to</span><input type="date" id="iv-cutoff" value="${esc(d.cutoff)}" min="${esc(month)}-01" max="${esc(month)}-${String(new Date(+month.slice(0, 4), +month.slice(5), 0).getDate()).padStart(2, '0')}"></label>
+          <p class="faint small" id="iv-cutnote" style="margin:-6px 0 12px"></p>
           <div class="row3"><label class="field"><span>Invoice number</span><input type="text" id="iv-number" value="${esc(inv.number)}"></label>
             <label class="field"><span>Invoice date</span><input type="date" id="iv-date" value="${esc(d.invoice_date || today())}"></label>
             <label class="field"><span>Billing period</span><input type="text" id="iv-period" value="${esc(d.period || '')}"></label></div>
@@ -2493,14 +2524,36 @@
           <p class="faint small" style="margin:8px 0 0">Prices: ${esc(money(d.rate_long))} per Long and ${esc(money(d.rate_short))} per Short (from Finoggin settings). ${prev ? 'Redoing keeps the same invoice number unless you change it.' : 'Finalising saves this invoice with the month so you can download it again any time.'}</p>`,
         foot: `<button class="btn" id="iv-test">${svg('pdf')}<span>Preview PDF</span></button><span class="grow"></span><button class="btn" data-c>Cancel</button><button class="btn primary" id="iv-go">${prev ? 'Save and download' : 'Finalise and download'}</button>` });
       $('[data-c]', m.root).onclick = m.close;
+      const lastDay = `${month}-${String(new Date(+month.slice(0, 4), +month.slice(5), 0).getDate()).padStart(2, '0')}`;
+      const nextName = monthName(+month.slice(5) === 12 ? `${+month.slice(0, 4) + 1}-01` : `${month.slice(0, 4)}-${String(+month.slice(5) + 1).padStart(2, '0')}`);
+      const cutIn = $('#iv-cutoff', m.root);
+      const showCut = () => {
+        const c = cutIn.value || lastDay;
+        const rows = finInvoiceRows(month, c < lastDay ? c : null);
+        const lg = rows.filter((r) => r.kind === 'Long').length;
+        $('#iv-cutnote', m.root).textContent = c < lastDay
+          ? `Finalising early: uploads after ${fmtDate(c)} will count in ${nextName}.`
+          : 'Counts every upload in the month.';
+        $$('.inv-sum b', m.root)[0].textContent = lg; $$('.inv-sum b', m.root)[1].textContent = rows.length - lg;
+        $$('.inv-sum b', m.root)[2].textContent = money(rows.reduce((a, r) => a + r.amount, 0));
+        if (!prev) $('#iv-period', m.root).value = finPeriod(month, c);
+      };
+      cutIn.onchange = showCut; showCut();
       const read = () => {
+        const c = cutIn.value && cutIn.value < lastDay ? cutIn.value : null;
+        const rows = finInvoiceRows(month, c);
         const det = Object.assign({}, d, readInvoiceFields(m.root, 'iv'), { invoice_date: $('#iv-date', m.root).value || today(), period: $('#iv-period', m.root).value.trim(), reference: $('#iv-reference', m.root).value.trim() });
-        return Object.assign({}, inv, { number: $('#iv-number', m.root).value.trim() || inv.number, details: det });
+        det.cutoff = c || lastDay;
+        return Object.assign({}, inv, { number: $('#iv-number', m.root).value.trim() || inv.number, details: det, rows, total: rows.reduce((a, r) => a + r.amount, 0), cutoff: c });
       };
       $('#iv-test', m.root).onclick = (ev) => busy(ev.currentTarget, async () => { const x = read(); downloadBlob(await invoicePdf(x, { test: true }), 'PREVIEW_' + invoiceFileName(x)); });
       $('#iv-go', m.root).onclick = (ev) => busy(ev.currentTarget, async () => {
         const x = read();
         if (!x.details.bill_to) { toast('Add who the invoice is for (Bill to).', 'warning'); return; }
+        // Save the cut-off first: uploads after it move to next month (the database re-sorts them).
+        const rec = FIN.months.find((r) => r.month === month);
+        if (rec) { if ((rec.cutoff ? String(rec.cutoff).slice(0, 10) : null) !== x.cutoff) await db.update('finoggin_months', { workspace_id: S.ws.id, month }, { cutoff: x.cutoff }); }
+        else await db.insert('finoggin_months', { workspace_id: S.ws.id, month, cutoff: x.cutoff });
         const row = { number: x.number, details: x.details, rows: x.rows, total: x.total, updated_at: new Date().toISOString() };
         if (prev) await db.update('finoggin_invoices', { workspace_id: S.ws.id, month }, row);
         else await db.insert('finoggin_invoices', Object.assign({ workspace_id: S.ws.id, month, created_by: uid() }, row));
