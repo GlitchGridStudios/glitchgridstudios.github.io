@@ -241,6 +241,23 @@ function finSyncSupabase_(row) {
     if (!m.link && e.link) m.link = e.link;
     m.notes = (m.notes ? m.notes + ' · ' : '') + 'Went live ' + (e.liveDate || '').slice(0, 10);
   });
+  // Same for uploads whose code couldn't be worked out: match a hand-added entry with the same title
+  // (ignoring emoji and punctuation) within two months. Only hand-added entries with no link yet are
+  // matched, so each one is linked once and a restored upload stays restored.
+  const norm = function (t) { return String(t || '').toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, ' ').trim(); };
+  const dayOf = function (d) { return new Date(String(d || '').slice(0, 10) + 'T12:00:00Z').getTime(); };
+  entries.forEach(function (e) {
+    if (e.source !== 'YouTube' || e.status === FIN.REMOVED || !norm(e.title)) return;
+    const m = entries.filter(function (x) {
+      return x.source === 'Manual' && x.status !== FIN.REMOVED && !x.link && x.liveDate && norm(x.title) === norm(e.title)
+        && Math.abs(dayOf(x.liveDate) - dayOf(e.liveDate)) < 62 * 864e5;
+    })[0];
+    if (!m) return;
+    e.status = FIN.REMOVED;
+    e.notes = 'Already counted: recorded and added by hand (' + (m.code || (m.liveDate || '').slice(0, 10)) + ')';
+    m.link = e.link || 'linked';
+    m.notes = (m.notes ? m.notes + ' · ' : '') + 'Went live ' + (e.liveDate || '').slice(0, 10);
+  });
   const rows = entries.filter(function (e) {
     const o = e._orig;
     return !o || o.title !== e.title || (o.code || '') !== (e.code || '') || (o.code_status || '') !== (e.codeStatus || '') || Number(o.length_s || 0) !== Math.round(e.seconds || 0)
