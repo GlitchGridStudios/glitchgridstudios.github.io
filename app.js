@@ -2188,8 +2188,8 @@
     const nextMonthKey = +month.slice(5) === 12 ? `${+month.slice(0, 4) + 1}-01` : `${month.slice(0, 4)}-${String(+month.slice(5) + 1).padStart(2, '0')}`;
     const prevMonthKey = +month.slice(5) === 1 ? `${+month.slice(0, 4) - 1}-12` : `${month.slice(0, 4)}-${String(+month.slice(5) - 1).padStart(2, '0')}`;
     const prevRec = mrows.find((m) => m.month === prevMonthKey);
-    const cutNote = rec && rec.cutoff ? `Counting uploads up to ${fmtDate(String(rec.cutoff).slice(0, 10))}. Later ones count in ${monthName(nextMonthKey)}.`
-      : prevRec && prevRec.cutoff ? `Includes ${monthName(prevMonthKey).split(' ')[0]} uploads after ${fmtDate(String(prevRec.cutoff).slice(0, 10))}.` : '';
+    const cutNote = rec && rec.cutoff ? `Counting everything recorded up to ${fmtDate(String(rec.cutoff).slice(0, 10))}. Anything after that counts in ${monthName(nextMonthKey)}.`
+      : prevRec && prevRec.cutoff ? `Includes anything from ${monthName(prevMonthKey).split(' ')[0]} after ${fmtDate(String(prevRec.cutoff).slice(0, 10))}.` : '';
     const inMonth = rows.filter((e) => e.month === month);
     const counted = inMonth.filter((e) => e.status !== 'Removed');
     const t = { videos: counted.filter((e) => e.kind === 'Video').length, shorts: counted.filter((e) => e.kind === 'Short').length,
@@ -2322,7 +2322,8 @@
     const st = FIN.st; const prefix = st.code_prefix || 'FNG';
     const def = S.finMonth === today().slice(0, 7) ? today() : S.finMonth + '-01';
     const m = modal({ title: 'Add a video or Short', narrow: true, focus: true,
-      body: `<div class="row2"><label class="field"><span>Went live</span><input type="date" id="fa-date" value="${def}"></label>
+      body: `<p class="faint small" style="margin:0 0 12px">Recorded but not uploaded yet? Add it with its code. When it goes live, the sync sees the code and won't count it twice.</p>
+        <div class="row2"><label class="field"><span>Date recorded or live</span><input type="date" id="fa-date" value="${def}"></label>
         <label class="field"><span>Type</span><select id="fa-type">${sel([['Video', 'Video'], ['Short', 'Short']], 'Video')}</select></label></div>
         <label class="field"><span>Title *</span><input type="text" id="fa-title"></label>
         <label class="field"><span>Code</span><input type="text" id="fa-code" list="fa-list" placeholder="e.g. ${esc(prefix)}-114 (optional)" autocomplete="off"></label><datalist id="fa-list">${finCodeOptions('')}</datalist>
@@ -2334,6 +2335,8 @@
       const v = (s2) => $(s2, m.root).value.trim();
       if (!v('#fa-title')) { toast('Give it a title so you can recognise it later.', 'warning'); return; }
       const date = v('#fa-date') || today(); const kind = v('#fa-type'); const code = v('#fa-code').toUpperCase();
+      const dupe = code && FIN.rows.find((e) => e.status !== 'Removed' && String(e.code || '').toUpperCase() === code);
+      if (dupe) { toast(`${code} is already counted: "${dupe.title}" in ${monthName(dupe.month)}.`, 'warning'); return; }
       await db.insert('finoggin_uploads', { workspace_id: S.ws.id, video_key: 'manual-' + uuid(), live_date: date, month: date.slice(0, 7), kind, title: v('#fa-title'),
         code: code || null, code_status: code ? 'Confirmed' : null, status: 'Counted', amount: kind === 'Short' ? Number(st.rate_short ?? 5) : Number(st.rate_video ?? 25),
         source: 'Manual', link: v('#fa-link') || null, added_on: today(), notes: v('#fa-notes') || null });
@@ -2514,7 +2517,7 @@
         body: `<div class="inv-sum"><div><span>Long</span><b>${longs}</b></div><div><span>Short</span><b>${shorts}</b></div><div><span>Total due</span><b>${esc(money(inv.total))}</b></div></div>
           ${t.check ? `<div class="notice" style="border-color:var(--attention-border);margin-bottom:12px">${t.check} upload${t.check === 1 ? ' still needs' : 's still need'} checking. ${t.check === 1 ? 'It\'s' : 'They\'re'} included as ${t.check === 1 ? 'it is' : 'they are'}.</div>` : ''}
           ${!inv.rows.length ? '<div class="notice" style="margin-bottom:12px">There are no uploads counted in this month yet.</div>' : ''}
-          <label class="field"><span>Count uploads up to</span><input type="date" id="iv-cutoff" value="${esc(d.cutoff)}" min="${esc(month)}-01" max="${esc(month)}-${String(new Date(+month.slice(0, 4), +month.slice(5), 0).getDate()).padStart(2, '0')}"></label>
+          <label class="field"><span>Count everything recorded up to</span><input type="date" id="iv-cutoff" value="${esc(d.cutoff)}" min="${esc(month)}-01" max="${esc(month)}-${String(new Date(+month.slice(0, 4), +month.slice(5), 0).getDate()).padStart(2, '0')}"></label>
           <p class="faint small" id="iv-cutnote" style="margin:-6px 0 12px"></p>
           <div class="row3"><label class="field"><span>Invoice number</span><input type="text" id="iv-number" value="${esc(inv.number)}"></label>
             <label class="field"><span>Invoice date</span><input type="date" id="iv-date" value="${esc(d.invoice_date || today())}"></label>
@@ -2532,8 +2535,8 @@
         const rows = finInvoiceRows(month, c < lastDay ? c : null);
         const lg = rows.filter((r) => r.kind === 'Long').length;
         $('#iv-cutnote', m.root).textContent = c < lastDay
-          ? `Finalising early: uploads after ${fmtDate(c)} will count in ${nextName}.`
-          : 'Counts every upload in the month.';
+          ? `Finalising early: anything after ${fmtDate(c)} counts in ${nextName}.`
+          : 'Counts everything in the month.';
         $$('.inv-sum b', m.root)[0].textContent = lg; $$('.inv-sum b', m.root)[1].textContent = rows.length - lg;
         $$('.inv-sum b', m.root)[2].textContent = money(rows.reduce((a, r) => a + r.amount, 0));
         if (!prev) $('#iv-period', m.root).value = finPeriod(month, c);
