@@ -89,8 +89,9 @@ function jobFolders_() {
         const ch = channels[p.channel_id];
         const root = ch && ch.extras && finDriveId_(ch.extras.drive_folder_id || '');
         if (!root) return;                 // channel has no Drive folder set: skip
-        const found = childByPrefix_(root, p.code + ' -') || childByPrefix_(root, p.code + ' ');
-        folderId = found ? found.id : createFolder_(p.code + ' - ' + (p.title || 'Untitled').trim(), root);
+        // New folders are named just the code (e.g. "J-025"); older "J-025 - Title" folders are still found.
+        const found = childByName_(root, p.code) || childByPrefix_(root, p.code + ' -') || childByPrefix_(root, p.code + ' ');
+        folderId = found ? (found.id || found) : createFolder_(p.code, root);
         CONFIG.projectSubfolders.forEach(function (sub) { if (!childByName_(folderId, sub)) createFolder_(sub, folderId); });
       }
       sb_('patch', 'projects?id=eq.' + p.id, { drive_folder_id: folderId, drive_folder_url: folderUrl_(folderId) }, 'return=minimal');
