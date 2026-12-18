@@ -226,9 +226,25 @@ function finSyncSupabase_(row) {
   // Re-match codes only in months that aren't marked paid.
   const open = entries.filter(function (e) { return !paid[monthOf(e)]; });
   const rematched = Object.keys(codes).length ? finRematch_(open, codes) : 0;
+  // Things recorded and added by hand before they went live: when the upload turns up with the same
+  // code, it isn't counted again. The hand-added entry keeps the pay; the upload is marked removed and
+  // its link is copied onto the hand-added entry. Only checked when the upload's code is new, so if you
+  // restore one it stays restored.
+  const manualByCode = {};
+  entries.forEach(function (e) { if (e.source === 'Manual' && e.status !== FIN.REMOVED && e.code) manualByCode[String(e.code).toUpperCase()] = e; });
+  entries.forEach(function (e) {
+    if (e.source !== 'YouTube' || e.status === FIN.REMOVED || !e.code) return;
+    const m = manualByCode[String(e.code).toUpperCase()];
+    if (!m || (e._orig && (e._orig.code || '') === e.code)) return;
+    e.status = FIN.REMOVED;
+    e.notes = 'Already counted: recorded and added by hand (' + (m.liveDate || '').slice(0, 10) + ')';
+    if (!m.link && e.link) m.link = e.link;
+    m.notes = (m.notes ? m.notes + ' · ' : '') + 'Went live ' + (e.liveDate || '').slice(0, 10);
+  });
   const rows = entries.filter(function (e) {
     const o = e._orig;
-    return !o || o.title !== e.title || (o.code || '') !== (e.code || '') || (o.code_status || '') !== (e.codeStatus || '') || Number(o.length_s || 0) !== Math.round(e.seconds || 0);
+    return !o || o.title !== e.title || (o.code || '') !== (e.code || '') || (o.code_status || '') !== (e.codeStatus || '') || Number(o.length_s || 0) !== Math.round(e.seconds || 0)
+      || (o.status === FIN.REMOVED ? FIN.REMOVED : FIN.COUNTED) !== e.status || (o.notes || '') !== (e.notes || '') || (o.link || '') !== (e.link || '');
   }).map(function (e) {
     return { workspace_id: ws, video_key: e.key, live_date: e.liveDate || null, month: monthOf(e) || null, kind: e.type, title: e.title,
       code: e.code || null, code_status: e.codeStatus || null, status: e.status, amount: e.amount, source: e.source,
