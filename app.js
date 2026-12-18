@@ -2190,7 +2190,7 @@
     const nextMonthKey = +month.slice(5) === 12 ? `${+month.slice(0, 4) + 1}-01` : `${month.slice(0, 4)}-${String(+month.slice(5) + 1).padStart(2, '0')}`;
     const prevMonthKey = +month.slice(5) === 1 ? `${+month.slice(0, 4) - 1}-12` : `${month.slice(0, 4)}-${String(+month.slice(5) - 1).padStart(2, '0')}`;
     const prevRec = mrows.find((m) => m.month === prevMonthKey);
-    const cutNote = rec && rec.cutoff ? `Counting everything recorded up to ${fmtDate(String(rec.cutoff).slice(0, 10))}. Uploads after that count in ${monthName(nextMonthKey)}; videos added by hand stay here.`
+    const cutNote = rec && rec.cutoff ? `Counting everything recorded up to ${fmtDate(String(rec.cutoff).slice(0, 10))}. Anything after that counts in ${monthName(nextMonthKey)}.`
       : prevRec && prevRec.cutoff ? `Includes anything from ${monthName(prevMonthKey).split(' ')[0]} after ${fmtDate(String(prevRec.cutoff).slice(0, 10))}.` : '';
     const inMonth = rows.filter((e) => e.month === month);
     const counted = inMonth.filter((e) => e.status !== 'Removed');
@@ -2271,6 +2271,20 @@
   }
 
   const finUpdate = async (key, patch) => { await db.update('finoggin_uploads', { workspace_id: S.ws.id, video_key: key }, patch); };
+  const finNorm = (t) => String(t || '').toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, ' ').trim();
+  // Hand-added entries this upload could be (not linked to an upload yet), best guesses first.
+  function finManualCandidates(e) {
+    const t = finNorm(e.title), d = new Date(String(e.live_date || '').slice(0, 10) + 'T12:00:00');
+    return FIN.rows.filter((m) => m.source === 'Manual' && m.status !== 'Removed' && !m.link && m.live_date
+        && Math.abs(new Date(String(m.live_date).slice(0, 10) + 'T12:00:00') - d) < 62 * 864e5)
+      .map((m) => ({ m, score: (t && finNorm(m.title) === t ? 4 : 0) + (e.code && m.code === e.code ? 2 : 0) + (m.kind === e.kind ? 1 : 0) }))
+      .sort((a, b) => b.score - a.score || String(a.m.live_date).localeCompare(String(b.m.live_date))).map((x) => x.m);
+  }
+  async function finLinkToManual(e, m) {
+    await finUpdate(m.video_key, { link: e.link || null, notes: (m.notes ? m.notes + ' · ' : '') + 'Went live ' + String(e.live_date || '').slice(0, 10) });
+    await finUpdate(e.video_key, { status: 'Removed', notes: 'Already counted: recorded and added by hand (' + (m.code || String(m.live_date).slice(0, 10)) + ')' });
+    toast(`Linked to "${m.title}". The upload won't be counted again.`);
+  }
   function finEntryMenu(key, paid, rate) {
     const e = FIN.rows.find((x) => x.video_key === key); if (!e) return;
     const edit = can('finoggin_edit');
@@ -2282,6 +2296,7 @@
       ${FIN_TIPS[status] ? `<p class="small muted">${esc(FIN_TIPS[status])}</p>` : ''}
       <div class="stage-list" style="margin-top:12px">
         ${edit && !paid && e.status !== 'Removed' && e.code && e.code_status !== 'Confirmed' && e.source !== 'Manual' ? `<button data-fa="confirm">${svg('check')} Confirm ${esc(e.code)}</button>` : ''}
+        ${edit && !paid && e.source !== 'Manual' && e.status !== 'Removed' && finManualCandidates(e).length ? `<button data-fa="manual">${svg('check')} Already added by hand…</button>` : ''}
         ${edit && !paid ? `<button data-fa="code">${svg('edit')} Set code…</button>` : ''}
         ${e.link ? `<button data-fa="link">${svg('link')} ${e.source === 'Manual' ? 'Open link' : 'Open on YouTube'}</button>` : ''}
         ${edit && !paid ? `<button data-fa="type">Count as ${other} (${money(rate[other])})</button>` : ''}
@@ -2293,6 +2308,7 @@
       const a = b.dataset.fa;
       if (a === 'link') { window.open(e.link, '_blank', 'noopener'); return; }
       if (a === 'code') { m.root.remove(); S.modalOpen = false; finCodePicker(e); return; }
+      if (a === 'manual') { m.root.remove(); S.modalOpen = false; finManualPicker(e); return; }
       try {
         if (a === 'confirm') await finUpdate(key, { code_status: 'Confirmed' });
         if (a === 'type') await finUpdate(key, { kind: other, amount: rate[other] });
@@ -2302,6 +2318,14 @@
         m.close();
       } catch (er) { fail(er); }
     }; });
+  }
+  function finManualPicker(e) {
+    const list = finManualCandidates(e);
+    const t = finNorm(e.title);
+    const m = modal({ title: 'Which hand-added entry is this?', narrow: true,
+      body: `<p class="small muted" style="margin-top:0">"${esc(e.title)}" went live ${esc(fmtDate(e.live_date) || '')}. Pick the entry you added by hand: it keeps the pay and gets this link, and this upload won't be counted again.</p>
+        <div class="stage-list">${list.map((x, i) => `<button data-mi="${i}"><span class="pid">${esc(x.code || '—')}</span> ${esc(x.title)} <span class="faint small">· ${esc(fmtDate(x.live_date))}${finNorm(x.title) === t ? ' · same title' : ''}</span></button>`).join('')}</div>` });
+    $$('[data-mi]', m.root).forEach((b) => { b.onclick = async () => { try { await finLinkToManual(e, list[+b.dataset.mi]); m.close(); } catch (er) { fail(er); } }; });
   }
   function finCodeOptions(keep) {
     const used = new Set(FIN.rows.filter((x) => x.code && x.status !== 'Removed').map((x) => x.code));
