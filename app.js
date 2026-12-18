@@ -2171,12 +2171,14 @@
   async function viewFinoggin(main) {
     const edit = can('finoggin_edit');
     if (!S.finMonth) S.finMonth = today().slice(0, 7);
+    const token = FIN.token = (FIN.token || 0) + 1;
     main.innerHTML = topbar(viewTitle('finoggin', 'Finoggin'), '') + '<div id="fin"><div class="loading"><div class="spinner"></div></div></div>';
     const [rows, srows, mrows] = await Promise.all([
       db.list('finoggin_uploads', { eq: { workspace_id: S.ws.id }, order: [['live_date', true]] }),
       db.list('finoggin_settings', { eq: { workspace_id: S.ws.id } }),
       db.list('finoggin_months', { eq: { workspace_id: S.ws.id } }),
     ]);
+    if (token !== FIN.token) return;
     FIN.rows = rows; FIN.st = (srows[0] || {}).settings || {}; FIN.months = mrows;
     FIN.invoice = null;
     if (edit) { try { FIN.invoice = (await db.list('finoggin_invoices', { eq: { workspace_id: S.ws.id, month: S.finMonth } }))[0] || null; } catch (e) { console.warn('invoices', e); } }
@@ -2200,9 +2202,11 @@
     if (f === 'check') list = list.filter(finCheck);
     list.sort((a, b) => (finCheck(b) - finCheck(a)) || String(b.live_date || '').localeCompare(String(a.live_date || '')));
     const syncing = st.sync_requested && (Date.now() - new Date(st.sync_requested)) < 5 * 60e3;
+    if (token !== FIN.token) return;
     const head = $('.topbar', main);
-    head.insertAdjacentHTML('beforeend', `<span class="sync ${syncing ? 'busy' : ''}">${syncing ? 'Syncing…' : st.last_sync ? 'Synced ' + esc(fmtWhen(st.last_sync)) : ''}</span>
-      ${edit ? `<button class="btn" id="fin-sync" ${syncing ? 'disabled' : ''}>${svg('sync')}<span>Sync</span></button><button class="btn primary" id="fin-add" ${paid ? 'disabled' : ''}>${svg('plus')}<span>Add</span></button>` : ''}`);
+    head.querySelectorAll('.fin-top').forEach((n) => n.remove());
+    head.insertAdjacentHTML('beforeend', `<span class="fin-top sync ${syncing ? 'busy' : ''}">${syncing ? 'Syncing…' : st.last_sync ? 'Synced ' + esc(fmtWhen(st.last_sync)) : ''}</span>
+      ${edit ? `<button class="btn fin-top" id="fin-sync" ${syncing ? 'disabled' : ''}>${svg('sync')}<span>Sync</span></button><button class="btn primary fin-top" id="fin-add" ${paid ? 'disabled' : ''}>${svg('plus')}<span>Add</span></button>` : ''}`);
     const card = (key, label, value, sub, cls) => `<button class="card ${f === key ? 'active' : ''} ${cls || ''}" data-fcard="${key}"><div class="k">${label}</div><div class="v">${value}${sub ? `<span class="small faint" style="font-weight:600"> ${sub}</span>` : ''}</div></button>`;
     const diff = paid && Math.abs(Number(rec.amount || 0) - t.amount) > 0.001 ? ` · ${money(rec.amount)} paid, now ${money(t.amount)}` : '';
     const rowHtml = (e) => {
