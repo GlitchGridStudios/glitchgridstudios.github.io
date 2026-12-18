@@ -195,7 +195,15 @@ function finSyncSupabase_(row) {
   const uploads = finFetchUploads_(s);
   const codes = finScanCodes_(s);
   const paid = {};
-  sbGet_('finoggin_months?select=month,paid&workspace_id=eq.' + ws).forEach(function (m) { if (m.paid) paid[m.month] = true; });
+  const cutoff = {};
+  sbGet_('finoggin_months?select=month,paid,cutoff&workspace_id=eq.' + ws).forEach(function (m) { if (m.paid) paid[m.month] = true; if (m.cutoff) cutoff[m.month] = String(m.cutoff).slice(0, 10); });
+  // A month finalised early: uploads after its cut-off count in the next month (the database sets that month).
+  const monthOf = function (e) {
+    const m = finEntryMonth_(e); const d = String(e.liveDate || '').slice(0, 10);
+    if (!m || !cutoff[m] || !d || d <= cutoff[m]) return m;
+    const y = Number(m.slice(0, 4)), mo = Number(m.slice(5));
+    return mo === 12 ? (y + 1) + '-01' : y + '-' + pad_(mo + 1);
+  };
   const entries = sbGet_('finoggin_uploads?select=*&workspace_id=eq.' + ws).map(function (r) {
     return { key: r.video_key, liveDate: r.live_date || '', type: r.kind || 'Video', title: r.title || '', code: r.code || '',
       codeStatus: r.code_status || '', status: r.status === FIN.REMOVED ? FIN.REMOVED : FIN.COUNTED, amount: Number(r.amount || 0),
@@ -212,17 +220,17 @@ function finSyncSupabase_(row) {
     const type = finTypeFor_(up.seconds);
     const e = { key: up.id, liveDate: up.liveDate, type: type, title: up.title, code: '', codeStatus: '', status: FIN.COUNTED,
       amount: finRate_(s, type), source: 'YouTube', seconds: up.seconds, link: up.link, addedOn: today, notes: '', publishedAt: up.publishedAt };
-    if (paid[finEntryMonth_(e)]) e.notes = 'Went live after this month was marked paid';
+    if (paid[monthOf(e)]) e.notes = 'Went live after this month was marked paid';
     entries.push(e); existing[e.key] = e; added++;
   });
   // Re-match codes only in months that aren't marked paid.
-  const open = entries.filter(function (e) { return !paid[finEntryMonth_(e)]; });
+  const open = entries.filter(function (e) { return !paid[monthOf(e)]; });
   const rematched = Object.keys(codes).length ? finRematch_(open, codes) : 0;
   const rows = entries.filter(function (e) {
     const o = e._orig;
     return !o || o.title !== e.title || (o.code || '') !== (e.code || '') || (o.code_status || '') !== (e.codeStatus || '') || Number(o.length_s || 0) !== Math.round(e.seconds || 0);
   }).map(function (e) {
-    return { workspace_id: ws, video_key: e.key, live_date: e.liveDate || null, month: finEntryMonth_(e) || null, kind: e.type, title: e.title,
+    return { workspace_id: ws, video_key: e.key, live_date: e.liveDate || null, month: monthOf(e) || null, kind: e.type, title: e.title,
       code: e.code || null, code_status: e.codeStatus || null, status: e.status, amount: e.amount, source: e.source,
       length_s: Math.round(e.seconds || 0) || null, link: e.link || null, added_on: e.addedOn || null, notes: e.notes || null };
   });
