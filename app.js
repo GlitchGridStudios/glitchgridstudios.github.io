@@ -2190,7 +2190,7 @@
     const nextMonthKey = +month.slice(5) === 12 ? `${+month.slice(0, 4) + 1}-01` : `${month.slice(0, 4)}-${String(+month.slice(5) + 1).padStart(2, '0')}`;
     const prevMonthKey = +month.slice(5) === 1 ? `${+month.slice(0, 4) - 1}-12` : `${month.slice(0, 4)}-${String(+month.slice(5) - 1).padStart(2, '0')}`;
     const prevRec = mrows.find((m) => m.month === prevMonthKey);
-    const cutNote = rec && rec.cutoff ? `Counting everything recorded up to ${fmtDate(String(rec.cutoff).slice(0, 10))}. Anything after that counts in ${monthName(nextMonthKey)}.`
+    const cutNote = rec && rec.cutoff ? `Counting everything recorded up to ${fmtDate(String(rec.cutoff).slice(0, 10))}. Uploads after that count in ${monthName(nextMonthKey)}; videos added by hand stay here.`
       : prevRec && prevRec.cutoff ? `Includes anything from ${monthName(prevMonthKey).split(' ')[0]} after ${fmtDate(String(prevRec.cutoff).slice(0, 10))}.` : '';
     const inMonth = rows.filter((e) => e.month === month);
     const counted = inMonth.filter((e) => e.status !== 'Removed');
@@ -2326,8 +2326,8 @@
     const st = FIN.st; const prefix = st.code_prefix || 'FNG';
     const def = S.finMonth === today().slice(0, 7) ? today() : S.finMonth + '-01';
     const m = modal({ title: 'Add a video or Short', narrow: true, focus: true,
-      body: `<p class="faint small" style="margin:0 0 12px">Recorded but not uploaded yet? Add it with its code. When it goes live, the sync sees the code and won't count it twice.</p>
-        <div class="row2"><label class="field"><span>Date recorded or live</span><input type="date" id="fa-date" value="${def}"></label>
+      body: `<p class="faint small" style="margin:0 0 12px">Recorded but not uploaded yet? Add it with its code and planned upload date. It counts in that date's month, even after an early cut-off, and when it goes live the sync sees the code and won't count it twice.</p>
+        <div class="row2"><label class="field"><span>Upload date (planned or live)</span><input type="date" id="fa-date" value="${def}"></label>
         <label class="field"><span>Type</span><select id="fa-type">${sel([['Video', 'Video'], ['Short', 'Short']], 'Video')}</select></label></div>
         <label class="field"><span>Title *</span><input type="text" id="fa-title"></label>
         <label class="field"><span>Code</span><input type="text" id="fa-code" list="fa-list" placeholder="e.g. ${esc(prefix)}-114 (optional)" autocomplete="off"></label><datalist id="fa-list">${finCodeOptions('')}</datalist>
@@ -2468,7 +2468,7 @@
   const nextInvoiceNumber = (n) => { const m = String(n || 'INV-000').match(/^(.*?)(\d+)(\D*)$/); return m ? m[1] + String(+m[2] + 1).padStart(m[2].length, '0') + m[3] : n + '-2'; };
   // Uploads counted in a month. With a cut-off, later ones in that calendar month are left for next month.
   function finInvoiceRows(month, cutoff) {
-    return FIN.rows.filter((e) => e.status !== 'Removed' && (cutoff
+    return FIN.rows.filter((e) => e.status !== 'Removed' && (cutoff && e.source !== 'Manual'
         ? ((e.month === month && !(String(e.live_date || '').slice(0, 7) === month && String(e.live_date).slice(0, 10) > cutoff))
           || (String(e.live_date || '').slice(0, 7) === month && String(e.live_date).slice(0, 10) <= cutoff && e.month !== month))
         : e.month === month))
